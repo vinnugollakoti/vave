@@ -20,6 +20,7 @@ assert chunk(xml,0)==(3,8,len(xml))
 i=8
 stack=[]
 elements=[]
+attrs={}
 while i<len(xml):
     kind,header,size=chunk(xml,i)
     if kind==1:
@@ -33,11 +34,16 @@ while i<len(xml):
         name=pool[unpack_from('<I',xml,i+20)[0]]
         elements.append(name)
         stack.append(name)
+        attrs[name]={pool[unpack_from('<I',xml,j+4)[0]]:unpack_from('<I',xml,j+16)[0]
+                     for j in range(i+36,i+size,20)}
         assert size==36+unpack_from('<H',xml,i+28)[0]*20
     elif kind==0x103:
         assert stack.pop()==pool[unpack_from('<I',xml,i+20)[0]]
     i+=size
 assert not stack and 'activity' in elements and 'app.vave.Main' in pool
+assert attrs['uses-sdk']['targetSdkVersion']==36
+assert attrs['application']['usesCleartextTraffic']==0
+assert attrs['manifest']['versionCode']==4
 assert dex[:8]==b'dex\n035\0'
 assert unpack_from('<I',dex,8)[0]==zlib.adler32(dex[12:])
 assert dex[12:32]==hashlib.sha1(dex[32:]).digest()
@@ -52,6 +58,7 @@ def rows(kind,fmt,stride):
     return [unpack_from(fmt,dex,pos+stride*i) for i in range(count)]
 strings=[dex[pos+1:dex.index(0,pos+1)].decode() for pos, in rows(1,'<I',4)]
 assert strings==sorted(set(strings))
+assert 'loadDataWithBaseURL' in strings and 'https://app.vave/' in strings
 types=[strings[s] for s, in rows(2,'<I',4)]
 assert types==sorted(set(types))
 for kind in (4,5):
@@ -61,3 +68,60 @@ cls,_,parent,interfaces,_,_,data,_=rows(6,'<8I',32)[0]
 assert types[cls]=='Lapp/vave/Main;' and types[parent]=='Landroid/app/Activity;'
 assert dex[data:data+4]==bytes([0,4,1,3])
 print('Checked packaged assets, Android XML, DEX header, tables and activity.')
+
+# Read the signing block independently of the JDK signer. Verify the certificate,
+# signed payload and each of the three APK regions using OpenSSL and hashlib.
+from struct import pack
+from tempfile import TemporaryDirectory
+from subprocess import run
+
+def verify_v2(blob):
+    end=len(blob)-22
+    directory=unpack_from('<I',blob,end+16)[0]
+    assert blob[directory-16:directory]==b'APK Sig Block 42'
+    length=unpack_from('<Q',blob,directory-24)[0]
+    start=directory-length-8
+    assert start>0 and unpack_from('<Q',blob,start)[0]==length
+    cursor=start+8
+    v2=None
+    while cursor<directory-24:
+        size,kind=unpack_from('<QI',blob,cursor)
+        assert size>=4
+        if kind==0x7109871a:
+            v2=blob[cursor+12:cursor+8+size]
+        cursor+=8+size
+    assert cursor==directory-24 and v2
+
+    def fields(data):
+        while data:
+            n=unpack_from('<I',data)[0]
+            assert n<=len(data)-4
+            yield data[4:4+n]
+            data=data[4+n:]
+
+    signers,=fields(v2)
+    signer,=fields(signers)
+    signed,signatures,public=fields(signer)
+    signature,=fields(signatures)
+    digests,certificates,attributes,*extra=fields(signed)
+    digest,=fields(digests)
+    cert,=fields(certificates)
+    assert digest[:4]==signature[:4]==pack('<I',0x0103)
+    expected,=fields(digest[4:])
+    sig,=fields(signature[4:])
+    chunks=[]
+    for part in (blob[:start],blob[directory:end],blob[end:end+16]+pack('<I',start)+blob[-2:]):
+        while part:
+            data,part=part[:2**20],part[2**20:]
+            chunks.append(hashlib.sha256(pack('<BI',0xa5,len(data))+data).digest())
+    assert expected==hashlib.sha256(pack('<BI',0x5a,len(chunks))+b''.join(chunks)).digest()
+    with TemporaryDirectory() as tmp:
+        pub=Path(tmp)/'pub.pem'
+        signature_path=Path(tmp)/'sig.bin'
+        signature_path.write_bytes(sig)
+        run(['openssl','x509','-inform','DER','-pubkey','-noout','-out',str(pub)],input=cert,check=True)
+        assert run(['openssl','pkey','-pubin','-in',str(pub),'-outform','DER'],capture_output=True,check=True).stdout==public
+        run(['openssl','dgst','-sha256','-verify',str(pub),'-signature',str(signature_path)],input=signed,check=True)
+
+verify_v2(Path('output/Vave.apk').read_bytes())
+print('Verified APK v2 signed payload and content digest.')

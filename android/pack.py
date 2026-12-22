@@ -36,9 +36,9 @@ def manifest():
     activity=tag('activity',{'name':'app.vave.Main','exported':(18,none),
         'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher)
     app=tag('application',{'label':'Vave','theme':(1,0x01030006),'allowBackup':(18,0),
-        'hardwareAccelerated':(18,none),'usesCleartextTraffic':(18,none)},activity)
-    root=tag('manifest',{'package':'app.vave','versionCode':(16,1),'versionName':'0.1'},
-        tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,29)})+
+        'hardwareAccelerated':(18,none),'usesCleartextTraffic':(18,0)},activity)
+    root=tag('manifest',{'package':'app.vave','versionCode':(16,4),'versionName':'0.4'},
+        tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,36)})+
         tag('uses-permission',{'name':'android.permission.INTERNET'})+
         tag('uses-permission',{'name':'android.permission.ACCESS_NETWORK_STATE'})+app)
     data=offsets=b''
@@ -109,13 +109,15 @@ def evaluate(view,script,cb):
     call(Web,'evaluateJavascript','V',[Str,Callback],[view,script,cb])
 def finish(key,inputs):
     for pos,s in fix: ins[pos+1]=labels[s]-pos
-    code[key]=h(10+inputs,inputs,5,0)+u(0,len(ins))+h(*ins)
+    code[key]=h(10+inputs,inputs,6,0)+u(0,len(ins))+h(*ins)
     ins.clear();fix.clear();labels.clear()
 ins=[]
 def assemble():
     init(Activity,[],10);emit(0xe);finish(ctor,1)
     call(Activity,'onCreate','V',[Bundle],[10,11],0x6f)
     new(0,Frame);init(Frame,[Context],0,10)
+    const(3,1)
+    call(View,'setFitsSystemWindows','V',['Z'],[0,3])
     for key,r in [('shell',1),('page',2)]:
         new(r,Web);init(Web,[Context],r,10);field(r,key,True)
         const(3,-1)
@@ -171,11 +173,22 @@ def assemble():
     const(2,1)
     call(Str,'charAt','C',['I'],[11,2]);result(4,False)
     field(5,'page')
-    for command in 'UJTH':
+    for command in 'UJTHYB':
         const(6,ord(command));jump(command,0x32+4*256+6*4096)
     jump('end')
     label('U')
     call(Web,'loadUrl','V',[Str],[5,3]);jump('end')
+    label('B')
+    call(Web,'goBack','V',[],[5]);jump('end')
+    label('Y')
+    # Give YouTube the app package identity per the embedded player requirements.
+    field(4,'page')
+    literal(5,'https://app.vave/')
+    emit(0x3607) # move-object v6, v3 (bundled player HTML)
+    literal(7,'text/html');literal(8,'UTF-8');const(9,0)
+    load=method(Web,'loadDataWithBaseURL','V',Str,Str,Str,Str,Str)
+    emit(0x0674,index(methods,load),4) # invoke-virtual/range {v4 .. v9}
+    jump('end')
     label('J')
     field(2,'reply',True)
     evaluate(5,3,10)

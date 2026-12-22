@@ -1,0 +1,94 @@
+import WebSocket from 'ws'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import assert from 'node:assert/strict'
+
+const { origin } = new URL(process.argv[2] || 'https://13.234.144.150')
+const endpoint = origin.replace(/^http/, 'ws') + '/socket'
+const sockets = []
+const send = (socket, type, body = {}) => socket.send(JSON.stringify({ type, ...body }))
+
+async function open() {
+  const socket = new WebSocket(endpoint, { origin, handshakeTimeout: 8000 })
+  sockets.push(socket)
+  socket.on('error', () => {}) // Connection and message waiters handle failures.
+  await once(socket, 'open')
+  return socket
+}
+
+function wait(socket, type) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail(new Error('Timeout waiting for ' + type)), 8000)
+    function clear() {
+      clearTimeout(timer)
+      socket.off('message', receive)
+      socket.off('error', fail)
+      socket.off('close', closed)
+    }
+    function fail(error) {
+      clear()
+      reject(error)
+    }
+    function closed() { fail(new Error('Disconnected waiting for ' + type)) }
+    function receive(raw) {
+      let msg
+      try { msg = JSON.parse(raw) } catch (error) { return fail(error) }
+      if (msg.type === 'error') return fail(new Error(msg.message))
+      if (msg.type !== type) return
+      clear()
+      resolve(msg)
+    }
+    socket.on('message', receive)
+    socket.on('error', fail)
+    socket.on('close', closed)
+  })
+}
+
+try {
+  const response = await fetch(origin, { signal: AbortSignal.timeout(8000), redirect: 'error' })
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /<title>Vave/i)
+  console.log('PASS Vave homepage', origin)
+  const a = await open()
+  send(a, 'ping', { time: Date.now() })
+  await wait(a, 'pong')
+  console.log('PASS WebSocket ping', endpoint)
+  send(a, 'create')
+  const { code } = await wait(a, 'ready')
+  assert.match(code, /^[A-Z2-9]{6}$/)
+  const b = await open()
+  send(b, 'join', { code })
+  const joined = await wait(b, 'ready')
+  assert.equal(joined.code, code)
+  assert.equal(joined.paired, true)
+  console.log('PASS create and join temporary room')
+  for (const [from, to] of [[a, b], [b, a]]) {
+    const key = randomUUID()
+    send(from, 'chat', { key, text: 'Vave test' })
+    assert.equal((await wait(to, 'chat')).key, key)
+  }
+  console.log('PASS two-way chat')
+  send(a, 'share', { mode: 'url', url: '/sample.mp4' })
+  const { media } = await wait(b, 'media')
+  send(a, 'sync', { session: media.session, at: 5, playing: false })
+  assert.equal((await wait(b, 'sync')).media.at, 5)
+  send(a, 'stop', { session: media.session })
+  assert.equal((await wait(b, 'media')).media, null)
+  send(a, 'share', { mode: 'live' })
+  const live = await wait(b, 'media')
+  send(b, 'signal', { session: live.media.session, data: { ready: true } })
+  assert.equal((await wait(a, 'signal')).data.ready, true)
+  console.log('PASS playback synchronization messages and WebRTC signaling')
+  send(a, 'leave')
+  await wait(b, 'ended')
+  console.log('PASS room closed')
+} catch (error) {
+  console.error('FAIL', error.cause?.message || error.message)
+  process.exitCode = 1
+} finally {
+  for (const socket of sockets) {
+    if (socket.readyState === WebSocket.OPEN) send(socket, 'leave')
+    socket.close()
+    setTimeout(() => socket.terminate(), 1000).unref()
+  }
+}

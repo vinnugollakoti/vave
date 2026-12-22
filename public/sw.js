@@ -1,5 +1,13 @@
-const version = 'vave-1'
-const shell = ['/', '/app.js', '/style.css', '/app.webmanifest', '/icon-192.png', '/icon-512.png']
+const version = 'vave-4'
+const shell = [
+  '/',
+  '/app.js',
+  '/youtube.js',
+  '/style.css',
+  '/app.webmanifest',
+  '/icon-192.png',
+  '/icon-512.png',
+]
 self.addEventListener('install', (e) => e.waitUntil(caches.open(version).then((c) => c.addAll(shell))))
 self.addEventListener('activate', (e) =>
   e.waitUntil(
