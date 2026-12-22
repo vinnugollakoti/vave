@@ -13,6 +13,7 @@
     <link rel="apple-touch-icon" href="icon-192.png" />
     <link rel="icon" href="icon-192.png" />
     <link rel="stylesheet" href="style.css" />
+    <script defer src="youtube.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -171,33 +172,51 @@
             <button disabled><b class="prime">prime</b>Prime Video<small>Coming soon</small></button>
           </div>
         </div>
-        <div id="browser" hidden>
-          <form class="field" id="navigate">
-            <input
-              id="url"
-              aria-label="Web address"
-              placeholder="Website or direct video URL"
-              type="text"
-              inputmode="url"
-              autocomplete="off"
-              required
-            />
-            <button class="square" aria-label="Open">
-              <svg><use href="#arrow" /></svg>
-            </button>
-          </form>
-          <div class="actions">
-            <button id="back">Back</button><button id="sample">Try sample video</button
-            ><button id="capture" hidden>Share tab</button>
-          </div>
-          <p id="hint">Use an HTTPS video link or a site that allows embedding.</p>
-        </div>
         <div id="player" hidden>
+          <div id="browser" hidden>
+            <button id="back" aria-label="Close browser">
+              <svg><use href="#x" /></svg>
+            </button>
+            <form class="field" id="navigate">
+              <i class="chrome"></i>
+              <input
+                id="url"
+                aria-label="Search or enter address"
+                placeholder="Search or enter address"
+                type="text"
+                enterkeyhint="go"
+                autocapitalize="none"
+                spellcheck="false"
+                autocomplete="off"
+                required
+              />
+              <button aria-label="Go">
+                <svg><use href="#arrow" /></svg>
+              </button>
+            </form>
+          </div>
+          <div id="hint" role="status" hidden></div>
+          <div id="startPage" hidden>
+            <i class="chrome"></i>
+            <h2>Find a video</h2>
+            <p>Paste a YouTube link, a video URL or a website above.</p>
+            <div id="results"></div>
+          </div>
           <div id="screen"><video playsinline controls preload="metadata"></video></div>
           <div class="actions">
-            <button id="stop">Close</button><button id="sound" hidden>Mute</button
+            <button id="stop">Close</button>
+            <button id="previous" aria-label="Browser back" hidden>
+              <svg style="transform: rotate(180deg)"><use href="#arrow" /></svg>
+            </button>
+            <button id="sample" hidden>Sample</button>
+            <button id="capture" hidden>Share tab</button><button id="sound" hidden>Mute</button
             ><button id="play" hidden>Enable audio</button
-            ><button class="accent" id="share">Share video</button><small id="label"></small>
+            ><button class="accent" id="share" aria-label="Share video">
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="14" rx="3" />
+                <path d="m8 14 4-4 4 4m-4-4v11" /></svg
+              >Share video</button
+            ><small id="label"></small>
           </div>
         </div>
       </div>
