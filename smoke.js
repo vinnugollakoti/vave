@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { Writable } from 'node:stream'
+import { discover } from './media-discovery.js'
+import { Readable, Writable } from 'node:stream'
 import { connect, rooms, serve } from './server.js'
 import { EventEmitter } from 'node:events'
 import assert from 'node:assert/strict'
@@ -9,7 +11,21 @@ const browser = await chromium.launch({
 try {
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } })
   ctx.setDefaultTimeout(4500)
+  let segment
+  try {
+    segment = execFileSync(
+      'ffmpeg',
+      ['-loglevel', 'error', '-i', 'public/sample.mp4', '-c', 'copy', '-t', '5', '-f', 'mpegts', 'pipe:1'],
+      { maxBuffer: 4 * 1024 * 1024 },
+    )
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e
+    console.log('Skipping HLS playback fixture because ffmpeg is unavailable')
+  }
   const sockets = []
+  const lookups = []
+  const fixture = 'https://video.example.test'
+  const fixtureStream = fixture + '/stream-without-extension'
   await ctx.routeWebSocket('**/socket', (route) => {
     assert.equal(route.url(), 'wss://13.234.144.150/socket')
     const socket = new EventEmitter()
@@ -28,13 +44,53 @@ try {
         socket.emit('close')
       }
     })
-    connect(socket)
+    connect(socket, async (url) => {
+      lookups.push(url)
+      return discover(url, {
+        dns: async () => [{ address: '8.8.8.8' }],
+        request: async () =>
+          Object.assign(Readable.from([Buffer.from('<video src="/stream-without-extension"></video>')]), {
+            statusCode: 200,
+            headers: { 'content-type': 'text/html' },
+          }),
+      })
+    })
   })
   await ctx.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     if (url.protocol === 'file:') return route.continue()
     const headers = {},
       chunks = []
+    if (url.origin === fixture) {
+      if (url.pathname !== '/play-only.mp4') headers['Access-Control-Allow-Origin'] = '*'
+      else {
+        headers['Access-Control-Allow-Origin'] = fixture
+        url.pathname = '/sample.mp4'
+      }
+      if (url.pathname === '/playlist')
+        return route.fulfill({
+          contentType: 'application/vnd.apple.mpegurl',
+          headers,
+          body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nclip.ts\n#EXT-X-ENDLIST\n',
+        })
+      if (url.pathname === '/clip.ts')
+        return route.fulfill({ contentType: 'video/mp2t', headers, body: segment })
+      if (url.pathname === '/hls-player')
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: '<script type="application/json">{"player":{"hlsUrl":"/playlist"}}</script>',
+        })
+      if (url.href === fixtureStream) url.pathname = '/sample.mp4'
+      else if (url.pathname === '/watch' || url.pathname === '/poster') {
+        const source = url.pathname === '/watch' ? '<source src="/stream-without-extension">' : ''
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: `<body style="background:#121119;color:white"><video controls poster="/icon-192.png">${source}</video></body>`,
+        })
+      }
+    }
     const res = new Writable({
       write(chunk, _, done) {
         chunks.push(chunk)
@@ -60,7 +116,12 @@ try {
       console.log(e)
     })
     p.on('console', (m) => {
-      if (m.type() === 'error') console.log(m.text())
+      if (
+        m.type() === 'error' &&
+        !m.text().includes('/play-only.mp4') &&
+        !m.location().url.includes('/play-only.mp4')
+      )
+        console.log(m.text())
     })
     await p.goto('https://13.234.144.150/')
     return p
@@ -106,6 +167,63 @@ try {
   })
   await b.waitForFunction(() => video.paused && Math.abs(video.currentTime - 5) < 0.1)
   await shot(b, 'watch')
+  async function checkKeyboard(p, name) {
+    await p.evaluate(() => {
+      for (let i = 0; i < 18; i++) showMessage({ text: 'Message ' + i, from: 1 - session.id })
+    })
+    const screen = () => p.locator('#screen').boundingBox()
+    const before = await screen()
+    await p.focus('#text')
+    for (const height of [510, 430, 510]) {
+      await p.setViewportSize({ width: 390, height })
+      await p.waitForFunction((h) => {
+        const messages = $('messages')
+        return (
+          document.body.classList.contains('chat-keyboard') &&
+          Math.abs(document.body.getBoundingClientRect().height - h) < 1 &&
+          messages.scrollHeight - messages.scrollTop - messages.clientHeight < 2
+        )
+      }, height)
+      const now = await screen()
+      assert.equal(now.y, before.y)
+      if (height === 510) assert.equal(now.height, before.height)
+      const composer = await p.locator('#compose').boundingBox()
+      assert.ok(composer.y + composer.height <= height && composer.y > now.y + now.height)
+      assert.equal(await p.evaluate(() => window.scrollY), 0)
+    }
+    // A visual-only keyboard can pan the visual viewport without changing CSS vh.
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.waitForFunction(() => document.body.clientHeight === 844)
+    await p.evaluate(() => {
+      Object.defineProperties(visualViewport, {
+        height: { value: 510, configurable: true },
+        offsetTop: { value: 100, configurable: true },
+      })
+      visualViewport.dispatchEvent(new Event('resize'))
+    })
+    const panned = await screen()
+    assert.equal(panned.y - 100, before.y)
+    assert.equal(panned.height, before.height)
+    const input = await p.locator('#compose').boundingBox()
+    assert.ok(input.y + input.height <= 610)
+    await p.evaluate(() => {
+      delete visualViewport.height
+      delete visualViewport.offsetTop
+      visualViewport.dispatchEvent(new Event('resize'))
+    })
+    await p.setViewportSize({ width: 390, height: 510 })
+    await p.waitForFunction(() => document.body.clientHeight === 510)
+    await p.fill('#text', 'Typing while watching')
+    await shot(p, name)
+    await p.evaluate(() => $('text').blur())
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.waitForFunction(
+      () => !document.body.classList.contains('chat-keyboard') && document.body.clientHeight === 844,
+    )
+    assert.deepEqual(await screen(), before)
+    await p.fill('#text', '')
+  }
+  await checkKeyboard(b, 'keyboard')
   sockets[1].close()
   await a.waitForFunction(() => !online)
   await b.waitForFunction(() => !online)
@@ -117,6 +235,132 @@ try {
   await chat(b, 'Still here', a)
   await b.click('#stop')
   await a.waitForSelector('#chrome')
+  // Simulate a browser without tab capture. Test website discovery, link
+  // synchronization and native media-element capture as separate paths.
+  await a.evaluate(() => {
+    ice = []
+    Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+      value: undefined,
+      configurable: true,
+    })
+  })
+  await b.evaluate(() => {
+    ice = []
+  })
+  async function openPage(url) {
+    await a.click('#chrome')
+    await a.fill('#url', url)
+    await a.press('#url', 'Enter')
+  }
+  async function expectLive() {
+    await b.waitForFunction(
+      () => pc?.remoteDescription && pc?.localDescription && video.srcObject?.getTracks().length === 2,
+    )
+    assert.deepEqual(
+      await b.evaluate(() =>
+        video.srcObject
+          .getTracks()
+          .map((t) => t.kind)
+          .sort(),
+      ),
+      ['audio', 'video'],
+    )
+    assert.equal(rooms.get(code).media.mode, 'live')
+    assert.equal(rooms.get(code).media.url, null)
+    assert.ok(await a.evaluate(() => !video.paused && video.srcObject === null))
+    await b.click('#stop')
+    await a.waitForSelector('#chrome')
+    assert.ok(await a.evaluate(() => !stream && !fileURL && !video.hasAttribute('src')))
+  }
+  await openPage(fixture + '/watch')
+  await a.waitForSelector('#sourceList button')
+  await shot(a, 'website')
+  assert.ok(await a.isHidden('#capture'))
+  await a.click('#sourceList button')
+  await a.click('#share')
+  assert.equal(await a.innerText('#confirm'), 'Stream live')
+  await shot(a, 'website-share')
+  await a.click('#details button')
+  await b.waitForFunction(() => video.currentTime > 0.2)
+  assert.equal(await b.evaluate(() => video.currentSrc), fixtureStream)
+  await a.evaluate(() => {
+    video.pause()
+    video.currentTime = 5
+  })
+  await b.waitForFunction(() => video.paused && Math.abs(video.currentTime - 5) < 0.1)
+  await chat(a, 'Website with chat', b)
+  await b.click('#stop')
+  await a.waitForSelector('#chrome')
+  await openPage(fixture + '/poster#private')
+  await a.click('#findVideo')
+  await a.waitForSelector('#confirm')
+  assert.deepEqual(lookups, [])
+  assert.equal(rooms.get(code).media, null)
+  await a.click('#confirm')
+  await a.click('#sourceList button')
+  assert.deepEqual(lookups, [fixture + '/poster'])
+  await a.click('#share')
+  await a.click('#confirm')
+  await expectLive()
+  await a.click('#chrome')
+  await a.setInputFiles('#fileInput', 'public/sample.mp4')
+  await a.click('#share')
+  await expectLive()
+  // This origin permits playback but restricts CORS to its own origin.
+  await openPage(fixture + '/play-only.mp4')
+  await a.click('#share')
+  assert.equal(await a.innerText('#confirm'), 'Share link')
+  assert.ok(await a.isHidden('#toast'))
+  assert.equal(rooms.get(code).media, null)
+  await a.click('#dismiss')
+  await a.click('#back')
+  if (segment) {
+    await openPage(fixture + '/hls-player')
+    await a.click('#sourceList button')
+    await a.click('#share')
+    await a.click('#details button')
+    await b.waitForFunction(() => video.currentTime > 0.15 && video.videoWidth > 0)
+    assert.ok(rooms.get(code).media.hls)
+    await b.click('#stop')
+    await a.waitForSelector('#chrome')
+    assert.ok(await a.evaluate(() => !hlsPlayer))
+    console.log('PASS HLS with real media in two players')
+  }
+  // Substitute only the OS picker. The separate tab is represented by
+  // a stream captured from a playing video with no shared media URL.
+  await a.evaluate(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+      configurable: true,
+      value: async (options) => {
+        window.tabOptions = options
+        const source = document.createElement('video')
+        source.src = '/sample.mp4'
+        source.muted = true
+        await source.play()
+        window.tabVideo = source
+        const captured = source.captureStream()
+        captured.getVideoTracks()[0].getSettings = () => ({ displaySurface: 'browser' })
+        return captured
+      },
+    })
+  })
+  await openPage(fixture + '/poster')
+  await a.click('#capture')
+  await b.waitForFunction(() => video.srcObject?.getTracks().length === 2)
+  assert.equal(rooms.get(code).media.url, null)
+  assert.equal(await a.evaluate(() => tabOptions.selfBrowserSurface), 'exclude')
+  assert.ok(
+    await a.evaluate(
+      () => video.srcObject === stream && video.muted && !$('screen').querySelector('iframe'),
+    ),
+  )
+  await a.click('#stop')
+  await b.waitForSelector('#chrome')
+  await a.evaluate(() => {
+    tabVideo.pause()
+    delete navigator.mediaDevices.getDisplayMedia
+  })
+  console.log('PASS website playback, discovery consent, WebRTC offers and file sharing')
   // Stub only the remote YouTube library. Both players run the real Vave wrapper.
   let youtubeReferrer
   await ctx.route('https://www.youtube.com/iframe_api', async (route) => {
@@ -144,6 +388,17 @@ try {
   })
   await a.click('#chrome')
   await shot(a, 'browser')
+  assert.equal(await a.getAttribute('#adFilter', 'aria-pressed'), 'true')
+  await a.fill('#url', 'https://cdn.taboola.com/foo')
+  await a.press('#url', 'Enter')
+  await a.getByText(/Ad network blocked/).waitFor()
+  assert.equal(await a.locator('#screen iframe').count(), 0)
+  await a.click('#adFilter')
+  assert.equal(await a.evaluate(() => localStorage.getItem('vave.filterAds')), 'off')
+  await a.click('#back')
+  await a.click('#chrome')
+  assert.equal(await a.getAttribute('#adFilter', 'aria-pressed'), 'false')
+  await a.click('#adFilter')
   assert.ok(await a.isDisabled('#share'))
   await a.fill('#url', 'https://youtu.be/M7lc1UVf-VE?t=35s')
   await a.press('#url', 'Enter')
@@ -158,15 +413,34 @@ try {
     yt.pauseVideo()
   })
   await b.waitForFunction(() => youtube.at === 67 && !youtube.playing)
+  await b.evaluate(() => youtube.frame.contentWindow.testYT.events.onError({ data: 150 }))
+  await b.waitForSelector('#youtubeFallback')
+  assert.equal(
+    await b.getAttribute('#youtubeFallback a', 'href'),
+    'https://www.youtube.com/watch?v=M7lc1UVf-VE&t=67s',
+  )
+  await chat(b, 'Still in the room', a)
   await b.click('#stop')
   await a.waitForSelector('#chrome')
   await a.click('#chrome')
-  await a.fill('#url', 'https://www.youtube.com/watch?v=M7lc1UVf-VE')
+  await a.fill('#url', 'https://www.youtube.com/watch?v=M7lc1UVf-VE&t=42s&si=test')
   await a.press('#url', 'Enter')
   await a.waitForFunction(() => youtube?.ready)
   await a.evaluate(() => youtube.frame.contentWindow.testYT.events.onError({ data: 101 }))
-  await a.getByText('The owner has disabled embedded playback.').waitFor()
-  assert.ok(await a.isDisabled('#share'))
+  await a.waitForSelector('#youtubeFallback')
+  assert.ok(await a.isHidden('#share'))
+  assert.ok(await a.isVisible('#chat'))
+  assert.equal(await a.locator('#screen iframe').count(), 0)
+  await shot(a, 'youtube-fallback')
+  await a.click('#youtubeFallback button')
+  await b.waitForSelector('#messages a')
+  assert.equal(
+    await b.getAttribute('#messages a', 'href'),
+    'https://www.youtube.com/watch?v=M7lc1UVf-VE&t=42s',
+  )
+  assert.equal(await b.getAttribute('#messages a', 'target'), '_blank')
+  await a.click('#stop')
+  await a.waitForSelector('#startPage')
   await a.click('#back')
   // Exercise the same page-side capture and signalling used by the Android WebView.
   const site = await page()
@@ -232,6 +506,10 @@ try {
   await b.waitForSelector('#create')
   assert.equal(rooms.size, 0)
   const mobile = await ctx.newPage()
+  mobile.on('pageerror', (e) => {
+    errors.push(e.message)
+    console.error(e)
+  })
   await mobile.goto(new URL('public/index.html', import.meta.url).href)
   await mobile.click('#create')
   await mobile.waitForSelector('#roomCode')
@@ -244,11 +522,80 @@ try {
   await mobile.click('#chrome')
   assert.ok(await mobile.isDisabled('#share'))
   assert.ok(await mobile.evaluate(() => commands.includes('Uhttps://www.google.com/')))
+  assert.ok(
+    await mobile.evaluate(
+      () =>
+        commands.indexOf('F1') >= 0 &&
+        commands.indexOf('F1') < commands.indexOf('Uhttps://www.google.com/'),
+    ),
+  )
+  await mobile.click('#adFilter')
+  assert.ok(await mobile.evaluate(() => commands.includes('F0')))
+  await mobile.click('#adFilter')
   await mobile.fill('#url', 'ocean waves')
   await mobile.press('#url', 'Enter')
   assert.ok(
     await mobile.evaluate(() => commands.includes('Uhttps://www.google.com/search?q=ocean%20waves')),
   )
+  // Simulate a Google preview with a cross-origin YouTube frame. The page
+  // cannot read inside the player and must not capture the sponsored clip.
+  const google = await ctx.newPage()
+  await google.route('https://www.google.com/search**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<body>YouTube <a href="https://www.youtube.com/watch?v=M7lc1UVf-VE">Visit</a><br><iframe width="330" height="200" src="https://www.youtube.com/embed/M7lc1UVf-VE"></iframe></body>',
+    }),
+  )
+  await google.route('https://www.youtube.com/embed/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'Sponsored' }),
+  )
+  await google.goto('https://www.google.com/search?q=music')
+  const inspectPreview = async () => {
+    const script = await mobile.evaluate(() => {
+      commands.length = 0
+      lastCheck = 0
+      return hostPoll()
+    })
+    const result = await google.evaluate((js) => eval(js), script.slice(1))
+    await mobile.evaluate((value) => hostReply(value), result)
+    return result
+  }
+  const result = await inspectPreview()
+  assert.equal(result.playing, false)
+  assert.equal(result.selected, 'https://www.youtube.com/watch?v=M7lc1UVf-VE')
+  assert.ok(await mobile.isEnabled('#share'))
+  await google.evaluate(() => (document.querySelector('a').href = 'https://youtu.be/abcdefghijk'))
+  assert.equal((await inspectPreview()).selected, null)
+  assert.ok(await mobile.isDisabled('#share'))
+  await mobile.getByText(/Tap Visit/).waitFor()
+  await google.evaluate(() => {
+    document.querySelector('a').remove()
+    location.hash = 'fpstate=ive&vld=cid:abc,vid:M7lc1UVf-VE,st:0'
+    document.querySelector('iframe').remove()
+  })
+  assert.equal((await inspectPreview()).selected, result.selected)
+  await mobile.click('#share')
+  assert.ok(await mobile.evaluate(() => youtube.shareWhenPlaying && !media))
+  await mobile.evaluate(() =>
+    hostReply({ id: 'M7lc1UVf-VE', ready: true, playing: false, blocked: true, at: 0 }),
+  )
+  assert.ok(await web.isVisible('#chrome'))
+  await mobile.evaluate(() => hostReply({ id: 'M7lc1UVf-VE', ready: true, playing: true, at: 0 }))
+  await web.waitForFunction(() => youtube?.ready)
+  assert.ok(await mobile.isHidden('#browser'))
+  await mobile.click('#stop')
+  await web.waitForSelector('#chrome')
+  await mobile.click('#chrome')
+  await inspectPreview()
+  await mobile.click('#share')
+  await mobile.evaluate(() => hostReply({ id: 'M7lc1UVf-VE', ready: false, playing: false, error: 150 }))
+  await mobile.waitForSelector('#youtubeFallback')
+  await mobile.click('#youtubeFallback button')
+  await web.waitForSelector('#messages a')
+  assert.equal(await web.getAttribute('#messages a', 'href'), result.selected)
+  assert.ok(await web.isVisible('#chrome'))
+  await mobile.click('#stop')
+  await google.close()
   await mobile.evaluate(() =>
     hostReply({ kind: 'page', url: 'https://m.youtube.com/shorts/M7lc1UVf-VE', playing: true, at: 13 }),
   )
@@ -262,6 +609,7 @@ try {
   )
   await mobile.evaluate(() => hostReply({ id: 'M7lc1UVf-VE', at: 13, playing: true, ready: true }))
   await web.waitForFunction(() => Math.abs(youtube.at - 13) < 1.5)
+  await checkKeyboard(mobile, 'keyboard-android-shell')
   await mobile.click('#stop')
   await web.waitForSelector('#chrome')
   await mobile.click('#leave')

@@ -115,8 +115,71 @@ function openYoutube(source, at = source.start) {
     youtube.frame = frame
   }
 }
+// Construct external links from the validated video ID, never arbitrary chat markup.
+function youtubeLink(source, seconds) {
+  const link = document.createElement('a')
+  const at = Math.floor(seconds)
+  link.href = source.url + (at > 0 ? '&t=' + at + 's' : '')
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  link.textContent = 'Watch on YouTube ↗'
+  // The Android shell must never navigate away from the room.
+  if (apk)
+    link.onclick = (event) => {
+      event.preventDefault()
+      if (media) return toast('Stop sharing before opening a different video.')
+      newTab(link.href)
+      $('url').value = link.href
+    }
+  return link
+}
+
+function showYoutubeFallback() {
+  const source = youtube
+  const link = youtubeLink(source, source.at || source.start)
+  if (apk) nativeClose()
+  source.frame?.remove()
+  source.fallback = true
+  source.frame = null
+  source.playing = false
+  if (mine()) sync()
+  source.ready = false
+  browsing(false)
+  hint()
+  $('share').hidden = true
+  $('share').disabled = true
+  $('label').hidden = true
+  $('stop').textContent = media ? 'Stop sharing' : 'Choose another video'
+  const box = document.createElement('section')
+  box.id = 'youtubeFallback'
+  const heading = document.createElement('h2')
+  heading.textContent = 'Watch this one on YouTube'
+  const message = document.createElement('p')
+  message.setAttribute('role', 'status')
+  message.textContent =
+    'The owner disabled embedded playback. You can keep chatting here, but playback on YouTube won’t sync.'
+  const share = document.createElement('button')
+  share.textContent = 'Send link to chat'
+  share.onclick = () => {
+    if (!sendChat(link.href)) return
+    share.disabled = true
+    share.textContent = 'Added to chat'
+  }
+  box.append(heading, message)
+  if (!apk || !media) box.append(link)
+  box.append(share)
+  $('screen').append(box)
+  scrollChat()
+}
+
 function readYoutube(state) {
   if (!youtube || !state || state.id !== youtube.id) return
+  if (youtube.fallback) return
+  if (state.error) youtube.shareWhenPlaying = false
+  if (state.error === 101 || state.error === 150) {
+    showYoutubeFallback()
+    return
+  }
   const changed = state.playing !== youtube.playing || state.ready !== youtube.ready
   Object.assign(youtube, { ready: state.ready, playing: state.playing, at: state.at })
   $('share').disabled = !state.ready || !!state.error || !state.playing
@@ -124,8 +187,6 @@ function readYoutube(state) {
     2: 'Invalid YouTube video ID.',
     5: 'YouTube could not play this video on this device.',
     100: 'This video is private or unavailable.',
-    101: 'The owner has disabled embedded playback.',
-    150: 'The owner has disabled embedded playback.',
     153: 'YouTube could not verify the app identity. Check your browser privacy settings.',
   }
   hint(
@@ -137,6 +198,11 @@ function readYoutube(state) {
           ? 'Tap play in YouTube to start playback.'
           : '',
   )
+  if (youtube.shareWhenPlaying && !$('share').disabled && !media) {
+    youtube.shareWhenPlaying = false
+    $('share').click()
+    return
+  }
   if (changed && state.ready) {
     if (mine()) sync()
     else if (media) follow(media)

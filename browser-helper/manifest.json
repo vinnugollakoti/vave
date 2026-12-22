@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Vave Web Filter",
+  "version": "0.7",
+  "description": "Block listed ad networks in embedded pages while using Vave.",
+  "minimum_chrome_version": "145",
+  "permissions": ["declarativeNetRequest"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://13.234.144.150/*"],
+      "js": ["control.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

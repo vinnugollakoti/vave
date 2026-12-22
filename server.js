@@ -2,6 +2,7 @@ import { createServer } from 'node:http'
 import { randomBytes, randomInt, createHmac } from 'node:crypto'
 import { statSync, createReadStream } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { discover } from './media-discovery.js'
 import { WebSocketServer } from 'ws'
 
 export const rooms = new Map()
@@ -41,7 +42,8 @@ function end(room) {
     peer.ws?.close()
   }
 }
-export function connect(ws) {
+let activeLookups = 0
+export function connect(ws, resolveVideos = discover) {
   let room,
     me,
     count = 0,
@@ -106,6 +108,21 @@ export function connect(ws) {
     if (m.type === 'leave') return end(room)
     const other = room.peers[1 - me.id]
     if (!other) return
+    if (m.type === 'find-video' && typeof m.url === 'string' && Number.isSafeInteger(m.id)) {
+      const reply = (sources) => send(ws, { type: 'video-sources', id: m.id, sources })
+      if (room.media || !other.ws || activeLookups >= 8 || me.finding || now - (me.lastFind || 0) < 2000)
+        return reply([])
+      me.finding = true
+      me.lastFind = now
+      activeLookups++
+      resolveVideos(m.url)
+        .then(reply, () => reply([]))
+        .finally(() => {
+          me.finding = false
+          activeLookups--
+        })
+      return
+    }
     if (
       m.type === 'chat' &&
       typeof m.text === 'string' &&
@@ -136,6 +153,7 @@ export function connect(ws) {
       room.media = {
         mode: m.mode,
         url: m.mode === 'url' ? m.url : null,
+        ...(m.mode === 'url' && m.hls === true && m.url !== '/sample.mp4' ? { hls: true } : {}),
         owner: me.id,
         session: token(),
         at: 0,
@@ -188,7 +206,10 @@ export function serve(req, res) {
   if (path === '/') path = '/index.html'
   const ext = path.split('.').pop()
   if (!/^\/[\w-]+\.\w+$/.test(path) || !Object.hasOwn(mime, ext)) return res.writeHead(404).end()
-  const file = new URL('./public' + path, import.meta.url)
+  const file = new URL(
+    path === '/hls.js' ? './node_modules/hls.js/dist/hls.min.js' : './public' + path,
+    import.meta.url,
+  )
   let size
   try {
     size = statSync(file).size

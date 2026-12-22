@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { connect, rooms } from './server.js'
 
-function client() {
+function client(resolveVideos) {
   const socket = new EventEmitter()
   socket.readyState = 1
   const history = []
@@ -12,7 +12,7 @@ function client() {
     socket.readyState = 3
     socket.emit('close')
   }
-  connect(socket)
+  connect(socket, resolveVideos)
   return {
     close: socket.close,
     history,
@@ -76,5 +76,30 @@ test('reject unsafe URLs, simultaneous sharing, stale updates, and viewer seeks'
   assert.equal(room.media.mode, 'live')
   b.send('signal', { session: room.media.session, data: { offer: 'sdp' } })
   assert.equal(a.last('signal').data.offer, 'sdp')
+  a.send('leave')
+})
+
+test('only the paired requester sees discovery results and lookups are throttled', async () => {
+  let calls = 0
+  const sources = [{ url: 'https://video.example.test/stream', hls: false }]
+  const a = client(async () => {
+    calls++
+    return sources
+  })
+  const b = client()
+  a.send('create')
+  const { code } = a.last('ready')
+  const find = () => a.send('find-video', { url: 'https://video.example.test/watch', id: 5 })
+  find()
+  assert.equal(calls, 0)
+  b.send('join', { code })
+  find()
+  await new Promise((done) => setImmediate(done))
+  assert.deepEqual(a.last('video-sources'), { type: 'video-sources', id: 5, sources })
+  find()
+  assert.equal(calls, 1)
+  assert.deepEqual(a.last('video-sources').sources, [])
+  assert.equal(b.last('video-sources'), undefined)
+  assert.equal(rooms.get(code).media, null)
   a.send('leave')
 })

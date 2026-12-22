@@ -13,7 +13,9 @@
     <link rel="apple-touch-icon" href="icon-192.png" />
     <link rel="icon" href="icon-192.png" />
     <link rel="stylesheet" href="style.css" />
+    <script defer src="ad-filter.js"></script>
     <script defer src="youtube.js"></script>
+    <script defer src="site-video.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -182,7 +184,7 @@
               <input
                 id="url"
                 aria-label="Search or enter address"
-                placeholder="Search or enter address"
+                placeholder="Search or paste URL"
                 type="text"
                 enterkeyhint="go"
                 autocapitalize="none"
@@ -194,8 +196,28 @@
                 <svg><use href="#arrow" /></svg>
               </button>
             </form>
+            <button
+              id="adFilter"
+              type="button"
+              aria-label="Block ad networks"
+              aria-pressed="true"
+              title="Block ad networks"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2 3.8 5.4v6.3c0 5.2 4.8 8.4 8.2 10.3 3.4-1.9 8.2-5.1 8.2-10.3V5.4Z" />
+                <path class="filterOn" d="m8 12 2.8 2.8L16 9" />
+                <path class="filterOff" d="m9 9 6 6m0-6-6 6" />
+              </svg>
+            </button>
           </div>
           <div id="hint" role="status" hidden></div>
+          <div id="siteTools" hidden>
+            <div>
+              <button id="findVideo" class="accent">Find video</button>
+              <a id="openSite" target="_blank" rel="noopener noreferrer">Open site ↗</a>
+            </div>
+            <div id="sourceList" aria-label="Video sources"></div>
+          </div>
           <div id="startPage" hidden>
             <i class="chrome"></i>
             <h2>Find a video</h2>
@@ -209,6 +231,8 @@
               <svg style="transform: rotate(180deg)"><use href="#arrow" /></svg>
             </button>
             <button id="sample" hidden>Sample</button>
+            <input type="file" id="fileInput" accept="video/*" hidden />
+            <button id="pickFile" hidden>Local file</button>
             <button id="capture" hidden>Share tab</button><button id="sound" hidden>Mute</button
             ><button id="play" hidden>Enable audio</button
             ><button class="accent" id="share" aria-label="Share video">

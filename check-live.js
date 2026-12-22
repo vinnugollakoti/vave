@@ -49,6 +49,12 @@ try {
   assert.equal(response.status, 200)
   assert.match(await response.text(), /<title>Vave/i)
   console.log('PASS Vave homepage', origin)
+  for (const path of ['/site-video.js', '/video-data.js', '/hls.js']) {
+    const asset = await fetch(origin + path, { method: 'HEAD', signal: AbortSignal.timeout(8000), redirect: 'error' })
+    assert.equal(asset.status, 200, path)
+    assert.match(asset.headers.get('content-type') || '', /javascript/)
+  }
+  console.log('PASS website video player assets')
   const a = await open()
   send(a, 'ping', { time: Date.now() })
   await wait(a, 'pong')
@@ -62,6 +68,10 @@ try {
   assert.equal(joined.code, code)
   assert.equal(joined.paired, true)
   console.log('PASS create and join temporary room')
+  // Invalid input exercises the protocol without an outbound site request.
+  send(a, 'find-video', { url: '', id: 1 })
+  assert.deepEqual((await wait(a, 'video-sources')).sources, [])
+  console.log('PASS website discovery protocol')
   for (const [from, to] of [[a, b], [b, a]]) {
     const key = randomUUID()
     send(from, 'chat', { key, text: 'Vave test' })

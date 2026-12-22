@@ -1,11 +1,13 @@
 """Check the packaged binary tables and bundled web assets without an Android runtime."""
 from pathlib import Path
+from check_branding import check_branding
 from struct import unpack_from
 from zipfile import ZipFile
 import hashlib, zlib
 
 with ZipFile('output/Vave.apk') as apk:
     assert apk.testzip() is None
+    check_branding(apk)
     for item in Path('public').iterdir():
         assert apk.read('assets/'+item.name)==item.read_bytes()
     xml=apk.read('AndroidManifest.xml')
@@ -43,7 +45,7 @@ while i<len(xml):
 assert not stack and 'activity' in elements and 'app.vave.Main' in pool
 assert attrs['uses-sdk']['targetSdkVersion']==36
 assert attrs['application']['usesCleartextTraffic']==0
-assert attrs['manifest']['versionCode']==4
+assert attrs['manifest']['versionCode']==8
 assert dex[:8]==b'dex\n035\0'
 assert unpack_from('<I',dex,8)[0]==zlib.adler32(dex[12:])
 assert dex[12:32]==hashlib.sha1(dex[32:]).digest()
@@ -56,7 +58,18 @@ for i in range(1,7):assert words(48+8*i,2)==sections[i][1:]
 def rows(kind,fmt,stride):
     _,count,pos=next(s for s in sections if s[0]==kind)
     return [unpack_from(fmt,dex,pos+stride*i) for i in range(count)]
-strings=[dex[pos+1:dex.index(0,pos+1)].decode() for pos, in rows(1,'<I',4)]
+def string_at(pos):
+    length=0
+    shift=0
+    while True:
+        byte=dex[pos]
+        pos+=1
+        length|=(byte&127)<<shift
+        if byte<128:break
+        shift+=7
+    assert dex[pos+length]==0
+    return dex[pos:pos+length].decode('ascii')
+strings=[string_at(pos) for pos, in rows(1,'<I',4)]
 assert strings==sorted(set(strings))
 assert 'loadDataWithBaseURL' in strings and 'https://app.vave/' in strings
 types=[strings[s] for s, in rows(2,'<I',4)]
@@ -67,6 +80,18 @@ for kind in (4,5):
 cls,_,parent,interfaces,_,_,data,_=rows(6,'<8I',32)[0]
 assert types[cls]=='Lapp/vave/Main;' and types[parent]=='Landroid/app/Activity;'
 assert dex[data:data+4]==bytes([0,4,1,3])
+assert len(rows(6,'<8I',32))==2
+cls,_,parent,_,_,_,data,_=rows(6,'<8I',32)[1]
+assert types[cls]=='Lapp/vave/NetworkFilter;' and types[parent]=='Landroid/webkit/WebViewClient;'
+assert dex[data:data+6]==bytes([0,1,1,1,5,18])
+assert 'shouldInterceptRequest' in strings
+import re
+matcher=re.compile(next(s for s in strings if s.startswith('(?i)')))
+for domain in Path('public/ad-filter.js').read_text().split(chr(96))[1].split():
+    assert matcher.fullmatch(domain) and matcher.fullmatch('cdn.'+domain.upper()+'.')
+    assert not matcher.fullmatch('not'+domain) and not matcher.fullmatch(domain+'.example.org')
+for host in ('www.youtube.com','i.ytimg.com','googlevideo.com','13.234.144.150'):
+    assert not matcher.fullmatch(host)
 print('Checked packaged assets, Android XML, DEX header, tables and activity.')
 
 # Read the signing block independently of the JDK signer. Verify the certificate,

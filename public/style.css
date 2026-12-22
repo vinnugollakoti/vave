@@ -314,7 +314,14 @@ body.inRoom {
   min-height: 0;
   overflow: hidden;
 }
+/* Keep focus scrolling confined to the history, including when the keyboard pans the visual viewport. */
+body.inRoom:not(.browsing) {
+  position: fixed;
+  inset: var(--room-top, 0px) 0 auto;
+  height: var(--room-height, 100dvh);
+}
 .inRoom header {
+  flex: none;
   max-width: 800px;
   padding: 8px 16px;
 }
@@ -451,7 +458,12 @@ iframe {
   justify-content: space-between;
   align-items: center;
 }
+#compose {
+  flex: none;
+}
 #messages {
+  min-height: 0;
+  overscroll-behavior: contain;
   overflow: auto;
   flex: 1;
   margin: 10px 0;
@@ -637,4 +649,119 @@ body.browsing #stage {
     padding-inline: 5px;
     font-size: 12px;
   }
+}
+
+/* Preserve the original player rectangle while typing. Only shorten it from
+   the bottom when a compact keyboard layout cannot fit one message and input. */
+body.chat-keyboard header {
+  height: var(--header-height);
+}
+body.chat-keyboard #stage {
+  flex: none;
+  min-height: 0;
+  height: min(var(--stage-height), max(0px, 100% - 120px));
+  overflow: hidden;
+}
+body.chat-keyboard #chat {
+  padding: 4px 12px;
+}
+body.chat-keyboard #chat h2 {
+  display: none;
+}
+body.chat-keyboard #messages {
+  margin: 3px 0;
+}
+body.chat-keyboard #compose {
+  padding-block: 3px;
+}
+
+#youtubeFallback {
+  height: 100%;
+  overflow: auto;
+  text-align: center;
+  padding: 12px 16px;
+  background: #171421;
+  align-content: center;
+}
+#youtubeFallback p {
+  max-width: 42ch;
+  font-size: 14px;
+  line-height: 1.4;
+  margin: 8px auto 12px;
+}
+#youtubeFallback a,
+#youtubeFallback button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 44px;
+  margin: 2px;
+  padding: 0 12px;
+  text-decoration: none;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  background: #322b46;
+}
+#youtubeFallback a {
+  background: var(--accent);
+  color: #1a1130;
+}
+.bubble a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#browser #adFilter {
+  width: 44px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+#adFilter[aria-pressed='true'] {
+  background: #312749;
+  color: var(--accent) !important;
+}
+#adFilter[aria-pressed='true'] .filterOff,
+#adFilter[aria-pressed='false'] .filterOn {
+  display: none;
+}
+#siteTools {
+  padding: 6px 12px;
+  background: #191722;
+}
+#siteTools > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#siteTools button,
+#openSite {
+  font-size: 14px;
+  padding: 0 14px;
+}
+#openSite,
+#pickFile {
+  color: var(--accent);
+}
+#openSite {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+}
+#sourceList {
+  overflow: auto;
+  max-height: 24dvh;
+}
+#sourceList button {
+  width: 100%;
+  text-align: left;
+  justify-content: start;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+  background: #302b40;
+}
+.browsing #player .actions {
+  flex-wrap: wrap;
 }

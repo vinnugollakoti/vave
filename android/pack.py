@@ -1,53 +1,31 @@
 """Offline Android debug packager. Emits binary XML and Dalvik 035 for one activity."""
-from struct import pack, pack_into
+from struct import pack_into
+from branding import ICON, THEME, h, u, pad, xml, write_resources
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
-import hashlib, zlib
+import hashlib, zlib, re
 
-def u(*v): return pack('<'+'I'*len(v),*v)
-def h(*v): return pack('<'+'H'*len(v),*(n & 65535 for n in v))
 def leb(n): return bytes([n]) if n<128 else bytes([128|(n&127)])+leb(n>>7)
-def pad(b): return b+bytes(-len(b)%4)
-def chunk(kind,header,body): return h(kind,8+len(header))+u(8+len(header)+len(body))+header+body
-
 def manifest():
     ids={'theme':0x1010000,'label':0x1010001,'name':0x1010003,'exported':0x1010010,
          'configChanges':0x101001f,'windowSoftInputMode':0x101022b,'minSdkVersion':0x101020c,
          'versionCode':0x101021b,'versionName':0x101021c,'targetSdkVersion':0x1010270,
          'allowBackup':0x1010280,'hardwareAccelerated':0x10102d3,'usesCleartextTraffic':0x10104ec}
-    pool=list(ids)
-    def idx(s):
-        if s not in pool: pool.append(s)
-        return pool.index(s)
-    none=0xffffffff
-    prefix=idx('android')
-    ns=idx('http://schemas.android.com/apk/res/android')
-    header=u(1,none)
-    def tag(name,attrs,children=b''):
-        name=u(none,idx(name))
-        data=b''
-        for k in sorted(attrs,key=lambda a:ids.get(a,0)):
-            val=attrs[k]
-            typ,v=(3,idx(val)) if isinstance(val,str) else val
-            data+=u(ns if k in ids else none,idx(k),v if typ==3 else none,8+(typ<<24),v)
-        return chunk(0x102,header,name+h(20,20,len(attrs),0,0,0)+data)+children+chunk(0x103,header,name)
+    ids.update(icon=0x01010002,roundIcon=0x0101052c)
+    return xml(ids,manifest_root)
+
+def manifest_root(tag):
     launcher=tag('intent-filter',{},tag('action',{'name':'android.intent.action.MAIN'})+
                  tag('category',{'name':'android.intent.category.LAUNCHER'}))
-    activity=tag('activity',{'name':'app.vave.Main','exported':(18,none),
+    activity=tag('activity',{'name':'app.vave.Main','exported':(18,0xffffffff),
         'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher)
-    app=tag('application',{'label':'Vave','theme':(1,0x01030006),'allowBackup':(18,0),
-        'hardwareAccelerated':(18,none),'usesCleartextTraffic':(18,0)},activity)
-    root=tag('manifest',{'package':'app.vave','versionCode':(16,4),'versionName':'0.4'},
+    app=tag('application',{'label':'Vave','icon':(1,ICON),'roundIcon':(1,ICON),'theme':(1,THEME),'allowBackup':(18,0),
+        'hardwareAccelerated':(18,0xffffffff),'usesCleartextTraffic':(18,0)},activity)
+    root=tag('manifest',{'package':'app.vave','versionCode':(16,8),'versionName':'0.8'},
         tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,36)})+
         tag('uses-permission',{'name':'android.permission.INTERNET'})+
         tag('uses-permission',{'name':'android.permission.ACCESS_NETWORK_STATE'})+app)
-    data=offsets=b''
-    for s in pool:
-        offsets+=u(len(data))
-        data+=h(len(s))+s.encode('utf-16le')+h(0)
-    strings=chunk(1,u(len(pool),0,0,28+len(offsets),0),offsets+pad(data))
-    return chunk(3,b'',strings+chunk(0x180,b'',u(*ids.values()))+
-        chunk(0x100,header,u(prefix,ns))+root+chunk(0x101,header,u(prefix,ns)))
+    return root
 
 Main='Lapp/vave/Main;'
 Activity='Landroid/app/Activity;'
@@ -59,6 +37,15 @@ Layout='Landroid/view/ViewGroup$LayoutParams;'
 Web='Landroid/webkit/WebView;'
 Settings='Landroid/webkit/WebSettings;'
 Client='Landroid/webkit/WebViewClient;'
+Filter='Lapp/vave/NetworkFilter;'
+Request='Landroid/webkit/WebResourceRequest;'
+Response='Landroid/webkit/WebResourceResponse;'
+Uri='Landroid/net/Uri;'
+Pattern='Ljava/util/regex/Pattern;'
+Matcher='Ljava/util/regex/Matcher;'
+domains=Path('public/ad-filter.js').read_text().split(chr(96))[1].split()
+assert domains and all(re.fullmatch('[a-z0-9.-]+',d) for d in domains)
+domain_pattern=r'(?i)(?:.*\.)?(?:'+'|'.join(map(re.escape,domains))+r')\.?'
 Callback='Landroid/webkit/ValueCallback;'
 Runnable='Ljava/lang/Runnable;'
 Obj='Ljava/lang/Object;'
@@ -76,6 +63,8 @@ ctor=method(Main,'<init>','V')
 create=method(Main,'onCreate','V',Bundle)
 run=method(Main,'run','V')
 receive=method(Main,'onReceiveValue','V',Obj)
+filter_ctor=method(Filter,'<init>','V')
+intercept=method(Filter,'shouldInterceptRequest',Response,Web,Request)
 code={}
 labels={}
 fix=[]
@@ -173,14 +162,26 @@ def assemble():
     const(2,1)
     call(Str,'charAt','C',['I'],[11,2]);result(4,False)
     field(5,'page')
-    for command in 'UJTHYB':
+    for command in 'UJTHYBF':
         const(6,ord(command));jump(command,0x32+4*256+6*4096)
     jump('end')
+    label('F')
+    literal(6,'1')
+    call(Str,'equals','Z',[Obj],[3,6]);result(7,False)
+    zero(7,'plain')
+    new(6,Filter);init(Filter,[],6);jump('setClient')
+    label('plain')
+    new(6,Client);init(Client,[],6)
+    label('setClient')
+    call(Web,'setWebViewClient','V',[Client],[5,6]);jump('end')
     label('U')
     call(Web,'loadUrl','V',[Str],[5,3]);jump('end')
     label('B')
     call(Web,'goBack','V',[],[5]);jump('end')
     label('Y')
+    # Keep the official YouTube player independent of the browser filter.
+    new(6,Client);init(Client,[],6)
+    call(Web,'setWebViewClient','V',[Client],[5,6])
     # Give YouTube the app package identity per the embedded player requirements.
     field(4,'page')
     literal(5,'https://app.vave/')
@@ -204,6 +205,29 @@ def assemble():
     label('end')
     schedule();finish(receive,2)
 
+    # The website client has its own immutable host matcher. Android invokes
+    # shouldInterceptRequest on a worker thread, so never touch UI state here.
+    init(Client,[],10)
+    literal(0,domain_pattern)
+    call(Pattern,'compile',Pattern,[Str],[0],0x71);result(1)
+    emit(0x5b+1*256+10*4096,5) # iput-object NetworkFilter.hosts
+    emit(0xe);finish(filter_ctor,1)
+
+    call(Request,'getUrl',Uri,[],[12],0x72);result(0)
+    call(Uri,'getHost',Str,[],[0]);result(1)
+    zero(1,'pass')
+    emit(0x54+2*256+10*4096,5) # iget-object NetworkFilter.hosts
+    call(Pattern,'matcher',Matcher,['Ljava/lang/CharSequence;'],[2,1]);result(3)
+    call(Matcher,'matches','Z',[],[3]);result(4,False)
+    zero(4,'pass')
+    new(0,Response)
+    literal(1,'text/plain');literal(2,'UTF-8');const(3,0)
+    init(Response,[Str,Str,'Ljava/io/InputStream;'],0,1,2,3)
+    emit(0x11) # return-object
+    label('pass')
+    const(0,0);emit(0x11)
+    finish(intercept,3)
+
 def shorty(proto): return ''.join(t[0] for t in (proto[0],*proto[1]))
 def dex():
     global strings,types,methods
@@ -213,7 +237,7 @@ def dex():
         types.update([cls,proto[0],*proto[1]])
         strings.update([name,shorty(proto)])
         protos.add(proto)
-    strings=sorted(strings|types|set(fields)|{'height'})
+    strings=sorted(strings|types|set(fields)|{'height','hosts'})
     types=sorted(types)
     protos=sorted(protos)
     methods=sorted(methods)
@@ -227,9 +251,9 @@ def dex():
     add(1,len(strings),bytes(4*len(strings)))
     add(2,len(types),b''.join(u(S(t)) for t in types))
     add(3,len(protos),bytes(12*len(protos)))
-    add(4,5,h(T(Layout),T('I'))+u(S('height'))+b''.join(h(T(Main),T(fields[k]))+u(S(k)) for k in sorted(fields)))
+    add(4,6,h(T(Layout),T('I'))+u(S('height'))+b''.join(h(T(Main),T(fields[k]))+u(S(k)) for k in sorted(fields))+h(T(Filter),T(Pattern))+u(S('hosts')))
     add(5,len(methods),b''.join(h(T(c),P(p))+u(S(n)) for c,n,p in methods))
-    add(6,1,bytes(32))
+    add(6,2,bytes(64))
     data_off=len(file)
     lists=sorted({args for _,args in protos if args}|{interfaces})
     offsets={():0}
@@ -259,7 +283,12 @@ def dex():
             prev=M(key)
     pos=sections[6][2]
     file[pos:pos+32]=u(T(Main),1,T(Activity),offsets[interfaces],0xffffffff,0,len(file),0)
-    add(0x2000,1,pad(class_data))
+    # One private final field (field ID 5), constructor and public override.
+    filter_data=leb(0)+leb(1)+leb(1)+leb(1)+leb(5)+leb(0x12)
+    for key,flags in [(filter_ctor,0x10001),(intercept,1)]:
+        filter_data+=leb(M(key))+leb(flags)+leb(functions[key])
+    file[pos+32:pos+64]=u(T(Filter),1,T(Client),0,0xffffffff,0,len(file)+len(class_data),0)
+    add(0x2000,2,pad(class_data+filter_data))
     map_off=len(file)
     sections.append((0x1000,1,map_off))
     file.extend(u(len(sections))+b''.join(u(*section) for section in sections))
@@ -271,6 +300,7 @@ def dex():
 
 if __name__=='__main__':
     with ZipFile('output/Vave.apk','w',ZIP_DEFLATED) as apk:
+        write_resources(apk)
         apk.writestr('AndroidManifest.xml',manifest())
         apk.writestr('classes.dex',dex())
         for asset in Path('public').iterdir():

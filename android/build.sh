@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p output
-python3 android/pack.py
+python3 -B android/pack.py
 key=output/debug.p12
 if [ ! -f "$key" ]; then
   keytool -genkeypair -alias vave -keystore "$key" -storepass android -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Vave Debug"
@@ -12,7 +12,7 @@ if command -v apksigner >/dev/null; then
 else
   java android/SignV2.java "$key" output/Vave.apk
 fi
-python3 android/check.py
+python3 -B android/check.py
 if command -v apksigner >/dev/null; then
   apksigner verify --verbose output/Vave.apk
 fi
