@@ -4,134 +4,112 @@ Vave connects exactly two people with a six-character code. The PWA and Android 
 
 ## Deploy the backend and PWA to AWS
 
-One Docker container serves both at [https://13.234.144.150](https://13.234.144.150/). This guide updates the existing Ubuntu instance with Docker, Nginx and HTTPS already configured. Copy each block separately. Stop if a block reports an error.
+**One update deploys the backend and PWA together.** Run each line separately. Stop if a command fails. Updating disconnects active rooms and clears their chat.
 
-**The container switch ends active rooms and clears their chat.** Run it when nobody is watching. The Android APK is distributed separately.
+### 1. Mac · Publish the update once
 
-### 1. Mac — publish your changes
+Skip this section if your changes and `deploy.sh` are already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
 
-Run this from your Mac. Review the changed files before committing. Keep credentials, signing keys and the `output` folder out of Git.
+<details>
+<summary>Show individual Mac commands to publish the new deployment script and README</summary>
+
+Open Terminal on your Mac.
 
 ```bash
 cd ~/Documents/projects/vave
+```
+
+```bash
 git status --short --branch
-git diff --stat
 ```
 
-If the changes are already on GitHub's `main` branch, skip to step 2. Otherwise, run this block on `main`. It includes the browser files, backend, Android source, tests and deployment instructions.
+Check that you’re on `main` and only the intended changes are staged.
 
 ```bash
-(
-  set -e
-  cd ~/Documents/projects/vave
-  test "$(git branch --show-current)" = main
-  npm ci
-  npm test
-  git add -- public android browser-helper ad-filter.test.js media-discovery.js media-discovery.test.js server.js package.json package-lock.json Dockerfile .dockerignore README.md check-live.js smoke.js rooms.test.js youtube.test.js
-  if ! git diff --cached --quiet; then
-    git commit -m "Add website video discovery and live sharing to Vave"
-  fi
-  git push origin main
-  git rev-parse --short HEAD
-)
+git add README.md deploy.sh
 ```
 
-### 2. AWS Ubuntu — pull and build
-
-Open your existing SSH session or connect through the EC2 console. Run this on the server. Check that the printed commit matches the one on your Mac. The current container stays running during the build.
-
 ```bash
-(
-  set -e
-  cd ~/vave
-  git switch main
-  git pull --ff-only origin main
-  git rev-parse --short HEAD
-  test -f public/youtube.js
-  sudo nginx -t
-  sudo docker ps --filter name=vave-backend
-  sudo docker build -t "vave-backend:$(git rev-parse --short HEAD)" .
-)
+git commit -m "Simplify Vave deployment"
 ```
 
-### 3. AWS Ubuntu — switch to the new version
-
-This assumes the running container is named `vave-backend` and Nginx forwards requests to `127.0.0.1:3000`. The block saves the previous container for rollback and preserves existing TURN and Android access settings. It leaves the Nginx configuration and certificates unchanged.
-
 ```bash
-(
-  set -e
-  cd ~/vave
-  image="vave-backend:$(git rev-parse --short HEAD)"
-  previous="vave-backend-backup-$(date -u +%Y%m%d-%H%M%S)"
-  sudo docker image inspect "$image" >/dev/null
-  envfile=$(mktemp)
-  trap 'rm -f "$envfile"' EXIT
-  sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' vave-backend > "$envfile"
-  sed -i -n -E '/^(TURN_URL|TURN_SECRET|ALLOW_APK)=/p' "$envfile"
-  sudo docker rename vave-backend "$previous"
-  printf '%s\n' "$previous" > "$HOME/.vave-previous"
-  sudo docker update --restart=no "$previous"
-  sudo docker stop "$previous"
-  sudo docker run -d --name vave-backend \
-    --restart unless-stopped \
-    -p 127.0.0.1:3000:3000 \
-    --env-file "$envfile" \
-    -e NODE_ENV=production \
-    "$image"
-  curl -fsS --retry 5 --retry-connrefused --retry-delay 2 -o /dev/null http://127.0.0.1:3000/
-  sudo docker logs --tail 20 vave-backend
-  sudo systemctl is-active nginx
-)
+git push origin main
 ```
 
-### 4. Mac — verify the public deployment
+</details>
 
-Run this back on your Mac. The two requests should return HTTP 200. The live test checks the website player assets, then creates a temporary room and checks pairing, the video lookup protocol, chat, playback updates, WebSocket signaling and room cleanup. It requires Node.js and the project dependencies.
+### 2. AWS Ubuntu · Update Vave
+
+Connect to your Ubuntu instance at **13.234.144.150**. Run these four lines in the same session.
+
+**Open the project folder.**
 
 ```bash
-(
-  set -e
-  cd ~/Documents/projects/vave
-  test -d node_modules/ws || npm ci
-  curl -fsSI https://13.234.144.150/
-  curl -fsSI https://13.234.144.150/youtube.js
-  node check-live.js https://13.234.144.150
-)
+cd ~/vave
 ```
 
-Close all open Vave tabs and installed PWA windows, then reopen [Vave](https://13.234.144.150/). Use two devices to check actual video and audio playback.
-
-### AWS Ubuntu — troubleshoot or roll back
-
-If verification fails, check the container, local server and Nginx first.
+**Select the main branch.**
 
 ```bash
-sudo docker ps -a --filter name=vave-backend
+git switch main
+```
+
+**Download the latest changes.**
+
+```bash
+git pull --ff-only origin main
+```
+
+**Deploy the backend and PWA.**
+
+```bash
+bash deploy.sh
+```
+
+Wait for **Vave is running**. Close all Vave tabs and installed app windows, then reopen [Vave](https://13.234.144.150/). Create a room and join from a second device to check playback and chat.
+
+<details>
+<summary>Optional · Check the live app from your Mac</summary>
+
+```bash
+cd ~/Documents/projects/vave
+```
+
+```bash
+npm ci
+```
+
+```bash
+node check-live.js https://13.234.144.150
+```
+
+Look for `PASS` on each check. The test creates and closes a temporary room.
+
+</details>
+
+<details>
+<summary>Only if something goes wrong · AWS Ubuntu</summary>
+
+The script updates the existing `vave-backend` Docker container behind Nginx. It preserves TURN and Android settings and leaves HTTPS unchanged. If startup checks fail, it tries to restore the previous version automatically.
+
+**Check the logs.**
+
+```bash
 sudo docker logs --tail 80 vave-backend
-curl -I --max-time 5 http://127.0.0.1:3000/
-sudo nginx -t
-sudo systemctl is-active nginx
 ```
 
-Use this block only to undo the most recent switch. It keeps the failed container for inspection and restarts the saved version. It cannot recover previous rooms.
+**Undo the last successful update only if needed.** Skip this if you already saw `Previous version restored`. Rollback cannot recover closed rooms.
 
 ```bash
-(
-  set -e
-  previous=$(cat "$HOME/.vave-previous")
-  sudo docker container inspect "$previous" >/dev/null
-  if sudo docker container inspect vave-backend >/dev/null 2>&1; then
-    sudo docker update --restart=no vave-backend
-    sudo docker stop vave-backend
-    sudo docker rename vave-backend "vave-backend-failed-$(date -u +%Y%m%d-%H%M%S)"
-  fi
-  sudo docker rename "$previous" vave-backend
-  sudo docker update --restart unless-stopped vave-backend
-  sudo docker start vave-backend
-  curl -fsSI --retry 5 --retry-connrefused --retry-delay 2 http://127.0.0.1:3000/
-)
+cd ~/vave
 ```
+
+```bash
+bash deploy.sh rollback
+```
+
+</details>
 
 ## Run a room
 
