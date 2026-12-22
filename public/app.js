@@ -8,7 +8,7 @@ let base = apk
     ? localStorage.server
     : defaultServer
   : location.origin
-let sharingFrame = false,
+let keepPlayer = false,
   stopPending = false
 let ws,
   retry,
@@ -98,6 +98,7 @@ function reset(message) {
   $('room').hidden = $('leave').hidden = $('waiting').hidden = true
   $('home').hidden = $('helpBtn').hidden = $('lobby').hidden = false
   document.body.classList.remove('inRoom')
+  clearChatLayout()
   dialog.close()
   if (message) toast(message)
 }
@@ -208,6 +209,7 @@ function receive(m) {
       $('room').hidden = !paired
       $('waiting').hidden = paired
       document.body.classList.toggle('inRoom', paired)
+      updateChatViewport()
       $('status').textContent = paired ? (online ? '● Connected' : 'Friend reconnecting…') : ''
       $('people').textContent = online ? '2 in room' : '1 in room'
       if (stopPending && media) return stop()
@@ -222,6 +224,9 @@ function receive(m) {
     case 'chat':
       showMessage(m)
       break
+    case 'video-sources':
+      offerSources(m.id, m.sources)
+      break
     case 'media':
       changeMedia(m.media)
       break
@@ -233,6 +238,48 @@ function receive(m) {
         handleSignal(m.data).catch(() => toast('Connection interrupted. Trying again…'))
   }
 }
+// Android can resize the layout viewport. Other browsers pan a smaller
+// visual viewport over the document. Measure before the keyboard opens.
+const viewport = window.visualViewport
+let restingLayout
+function clearChatLayout() {
+  restingLayout = null
+  document.body.classList.remove('chat-keyboard')
+  for (const prop of ['--room-height', '--room-top', '--header-height', '--stage-height'])
+    document.body.style.removeProperty(prop)
+}
+function updateChatViewport() {
+  const body = document.body
+  if (!paired || body.classList.contains('browsing')) return
+  const zoomed = viewport && Math.abs(viewport.scale - 1) > 0.01
+  const height = !zoomed && viewport ? viewport.height : window.innerHeight
+  const top = !zoomed && viewport ? viewport.offsetTop : 0
+  const focused = document.activeElement === $('text')
+  if (restingLayout && Math.abs(restingLayout.width - window.innerWidth) > 4) clearChatLayout()
+  if (focused && !restingLayout) {
+    restingLayout = { height, width: window.innerWidth }
+    body.style.setProperty(
+      '--header-height',
+      document.querySelector('header').getBoundingClientRect().height + 'px',
+    )
+    body.style.setProperty('--stage-height', $('stage').getBoundingClientRect().height + 'px')
+  }
+  const keyboard = !!restingLayout && height < restingLayout.height - 1
+  body.classList.toggle('chat-keyboard', keyboard)
+  if (!focused && !keyboard) restingLayout = null
+  body.style.setProperty('--room-height', height + 'px')
+  body.style.setProperty('--room-top', top + 'px')
+}
+$('text').addEventListener('focus', updateChatViewport)
+$('text').addEventListener('blur', updateChatViewport)
+window.addEventListener('resize', updateChatViewport)
+viewport?.addEventListener('resize', updateChatViewport)
+viewport?.addEventListener('scroll', updateChatViewport)
+new ResizeObserver(() => {
+  if (document.body.classList.contains('chat-keyboard') || document.activeElement === $('text'))
+    scrollChat()
+}).observe($('messages'))
+
 function scrollChat() {
   requestAnimationFrame(() => ($('messages').scrollTop = $('messages').scrollHeight))
 }
@@ -245,7 +292,12 @@ function showMessage(m, pending = false) {
   }
   const node = document.createElement('div')
   if (mine) node.id = 'msg-' + m.key
-  node.textContent = m.text
+  const link = youtubeVideo(m.text)
+  if (link) {
+    const a = youtubeLink(link, link.start)
+    a.textContent = a.href
+    node.append(a)
+  } else node.textContent = m.text
   node.className = 'bubble' + (mine ? ' mine' : '') + (pending ? ' pending' : '')
   box.append(node)
   while (box.children.length > 200) box.firstChild.remove()
@@ -253,8 +305,12 @@ function showMessage(m, pending = false) {
 }
 $('compose').onsubmit = (e) => {
   e.preventDefault()
-  const text = $('text').value.trim()
-  if (!text) return
+  if (!sendChat($('text').value.trim())) return
+  $('text').value = ''
+  $('text').focus({ preventScroll: true })
+}
+function sendChat(text) {
+  if (!text) return false
   if (outbox.size >= 30) return toast('Waiting for messages to reconnect.')
   const item = {
     type: 'chat',
@@ -265,8 +321,7 @@ $('compose').onsubmit = (e) => {
   outbox.set(item.key, item)
   showMessage(item, true)
   send(item)
-  $('text').value = ''
-  $('text').focus()
+  return true
 }
 function panel(name) {
   $('sources').hidden = name !== 'sources'
@@ -279,8 +334,11 @@ function hint(text = '') {
 }
 function browsing(active) {
   document.body.classList.toggle('browsing', active)
+  if (active) clearChatLayout()
+  else updateChatViewport()
   for (const id of ['browser', 'sample']) $(id).hidden = !active
   $('previous').hidden = !active || !apk
+  $('pickFile').hidden = !active || apk || !captureElement
   $('capture').hidden = !active || apk || !navigator.mediaDevices?.getDisplayMedia
   $('stop').hidden = active
   if (!active) {
@@ -288,22 +346,56 @@ function browsing(active) {
     $('screen').hidden = false
   }
 }
-function newTab() {
+// This preference belongs to the current device. Changing the filter never
+// reloads a playing video or changes the other room member's settings.
+let filterAds = localStorage.getItem('vave.filterAds') !== 'off'
+function updateAdFilter() {
+  $('adFilter').setAttribute('aria-pressed', String(filterAds))
+  if (apk) {
+    if (nativeUrl && !youtube) commands.push(browserFilterCommand(currentPage?.url || nativeUrl))
+  } else {
+    navigator.serviceWorker?.controller?.postMessage({ type: 'vave-filter', enabled: filterAds })
+    window.dispatchEvent(new Event('vave-filter'))
+  }
+}
+$('adFilter').onclick = () => {
+  filterAds = !filterAds
+  localStorage.setItem('vave.filterAds', filterAds ? 'on' : 'off')
+  updateAdFilter()
+  const scope =
+    apk || document.documentElement.dataset.vaveHelper === 'active'
+      ? 'Known ad networks blocked.'
+      : 'Known ad links blocked. Embedded sites control their own requests.'
+  hint(
+    filterAds
+      ? scope + ' YouTube ads still play.'
+      : 'Ad blocking off. Reload the site to restore blocked content.',
+  )
+}
+window.addEventListener('storage', (e) => {
+  if (e.key === 'vave.filterAds') {
+    filterAds = e.newValue !== 'off'
+    updateAdFilter()
+  }
+})
+if (!apk) navigator.serviceWorker?.addEventListener('controllerchange', updateAdFilter)
+
+function newTab(initialUrl = null) {
   cleanup()
   browsing(true)
   player()
   $('share').disabled = true
   $('url').value = ''
-  if (apk) browse('https://www.google.com/')
+  if (apk) browse(initialUrl || 'https://www.google.com/')
   else {
     $('screen').hidden = true
     $('startPage').hidden = false
-    $('url').placeholder = 'Search videos or enter URL'
+    $('url').placeholder = 'Search or paste URL'
     $('results').replaceChildren()
     $('url').focus()
   }
 }
-$('chrome').onclick = newTab
+$('chrome').onclick = () => newTab()
 $('url').onfocus = () => $('url').select()
 $('back').onclick = cleanup
 $('previous').onclick = () => {
@@ -373,6 +465,10 @@ async function searchVideos(query) {
   }
 }
 function navigate(url) {
+  if (filterAds && url !== '/sample.mp4' && VaveAds.matches(new URL(url))) {
+    hint('Ad network blocked. Tap the shield to turn off filtering for this device.')
+    return
+  }
   cleanup()
   browsing(true)
   player()
@@ -380,7 +476,9 @@ function navigate(url) {
   $('url').value = url === '/sample.mp4' ? '' : url
   const yt = youtubeVideo(url)
   if (yt) return openYoutube(yt)
-  if (/\.(mp4|webm|m4v|ogv|ogg|mov|m3u8)(?:$|[?#])/i.test(url)) return loadVideo(url)
+  if (url === '/sample.mp4') return loadVideo(url)
+  if (/\.(mp4|webm|m4v|ogv|ogg|mov|m3u8)$/i.test(new URL(url).pathname))
+    return apk ? loadVideo(url) : previewSource(url)
   browse(url)
 }
 function player() {
@@ -392,24 +490,22 @@ function player() {
   $('label').hidden = !media
   $('label').textContent = mine() ? 'Sharing' : 'Watching together'
 }
-function loadVideo(url) {
+function loadVideo(url, hls = false) {
   preview = url
   player()
-  video.src = url === '/sample.mp4' && apk ? 'sample.mp4' : url
-  video.play().catch(playError)
+  setVideoSource(url === '/sample.mp4' && apk ? 'sample.mp4' : url, hls, true)
 }
 function browse(url) {
   video.hidden = true
   if (apk) return nativeOpen(url)
   const frame = document.createElement('iframe')
   frame.sandbox = 'allow-scripts allow-forms allow-same-origin allow-presentation'
-  frame.allow = 'autoplay'
+  frame.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media'
+  frame.referrerPolicy = 'strict-origin-when-cross-origin'
   frame.src = url
   frame.title = 'In-app browser'
   $('screen').append(frame)
-  $('share').disabled = !navigator.mediaDevices?.getDisplayMedia || !window.CropTarget
-  if ($('share').disabled)
-    hint('For website sharing use the Android app. YouTube links and direct videos work here.')
+  websiteTools(url)
 }
 function playError(e) {
   if (e.name === 'NotAllowedError') {
@@ -426,27 +522,43 @@ $('play').onclick = () => {
   video.play().catch(playError)
 }
 video.onplaying = () => {
-  if (preview && !media && !youtube) $('share').disabled = false
+  if (preview && !media && !youtube) {
+    $('share').disabled = !video.videoWidth
+    if (!video.videoWidth) hint('No video track was found. Choose another source.')
+  }
   $('play').hidden = true
   $('sound').hidden = !media || mine()
   sync()
 }
 video.onerror = () => {
-  if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
+  if (!media && !youtube && preview) $('share').disabled = true
+  if (canStreamSource && !hlsPlayer && preview && (!media || (mine() && media.mode === 'url'))) {
+    // Ordinary playback may be allowed even when capture is denied.
+    canStreamSource = false
+    video.removeAttribute('crossorigin')
+    video.src = preview
+    video.play().catch(playError)
+    return
+  }
+  if (sitePage && !media) {
+    hint('This source did not play. Try another video source or open the original site.')
+  } else if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
 }
 function cleanup() {
+  clearSite()
   youtube = null
   currentPage = null
   $('stage').classList.remove('youtube')
   browsing(false)
   hint()
   preview = null
-  sharingFrame = stopPending = false
+  keepPlayer = stopPending = false
   closePeer()
   stream?.getTracks().forEach((t) => t.stop())
   stream = null
   nativeClose()
   $('screen').querySelector('iframe')?.remove()
+  $('youtubeFallback')?.remove()
   video.pause()
   video.srcObject = null
   video.removeAttribute('src')
@@ -487,11 +599,21 @@ async function keepAwake() {
 }
 $('share').onclick = () => {
   if (!online) return toast('Wait for your friend to reconnect.')
+  if (fileURL) return streamElement()
+  if (!apk && !youtube && preview?.startsWith('https://')) return chooseSharing()
   if (preview) {
     const url = youtube ? preview + '&t=' + Math.floor(youtube.at) : preview
     return send({ type: 'share', mode: 'url', url })
   }
   if (apk) {
+    const selected = youtubeVideo(currentPage?.selected)
+    if (selected) {
+      // An iframe may be playing an ad. Wait for the official player to
+      // confirm playback of the requested video before starting a session.
+      navigate(selected.url)
+      youtube.shareWhenPlaying = true
+      return
+    }
     const yt = youtubeVideo(currentPage?.url)
     if (yt) {
       const at = Number.isFinite(currentPage.at) ? Math.max(0, currentPage.at) : 0
@@ -507,7 +629,8 @@ $('capture').onclick = () => capture()
 async function capture(embedded = false) {
   if (!online) return toast('Wait for your friend to reconnect.')
   if (!navigator.mediaDevices?.getDisplayMedia)
-    return toast('Tab capture is unavailable. Try a direct video link or the Android app.')
+    return toast('This browser cannot capture tabs. Try a direct video link.')
+  const generation = sourceGeneration
   try {
     if (embedded && !window.CropTarget)
       return toast('In-page sharing needs region capture. Try a direct video link or Share tab.')
@@ -518,6 +641,10 @@ async function capture(embedded = false) {
       preferCurrentTab: embedded,
       surfaceSwitching: 'exclude',
     })
+    if (generation !== sourceGeneration || media || stream) {
+      source.getTracks().forEach((t) => t.stop())
+      return
+    }
     if (embedded) {
       try {
         const crop = await CropTarget.fromElement($('screen'))
@@ -529,6 +656,8 @@ async function capture(embedded = false) {
     }
     if (
       media ||
+      stream ||
+      generation !== sourceGeneration ||
       !online ||
       !source.getAudioTracks().length ||
       source.getVideoTracks()[0]?.getSettings().displaySurface !== 'browser'
@@ -536,22 +665,42 @@ async function capture(embedded = false) {
       source.getTracks().forEach((t) => t.stop())
       return toast('Choose a video tab with “Share tab audio” enabled.')
     }
-    sharingFrame = embedded
-    stream = source
-    stream.getTracks().forEach((t) => (t.onended = stop))
-    send({ type: 'share', mode: 'live' })
+    startLive(source, embedded)
   } catch (e) {
     if (e.name !== 'NotAllowedError') toast('Tab capture failed. Try a direct video link.')
   }
+}
+function startLive(source, keepCurrentPlayer) {
+  if (stream || media || !online || !send({ type: 'share', mode: 'live' })) {
+    source.getTracks().forEach((t) => t.stop())
+    return toast('Wait for your friend to reconnect.')
+  }
+  keepPlayer = keepCurrentPlayer
+  stream = source
+  stream.getTracks().forEach(
+    (track) =>
+      (track.onended = () => {
+        if (stream === source && !stopPending) stop()
+      }),
+  )
+  $('share').disabled = true
 }
 function changeMedia(next) {
   if (!next || next.owner !== session.id) cleanup()
   media = next
   if (!media) return
+  if (!youtube || media.mode === 'live') hint()
+  if (dialog.open && !mine()) dialog.close()
+  $('siteTools').hidden = true
+  cancelDiscovery()
   browsing(false)
   player()
   keepAwake()
   if (media.mode === 'url') {
+    if (filterAds && media.url !== '/sample.mp4' && VaveAds.matches(new URL(media.url))) {
+      hint('This shared link is on a blocked ad network. Stop sharing to choose another source.')
+      return
+    }
     const yt = youtubeVideo(media.url)
     if (yt) {
       if (!youtube) openYoutube(yt, media.at || yt.start)
@@ -562,20 +711,24 @@ function changeMedia(next) {
     }
     if (mine()) {
       if (!preview) {
-        loadVideo(media.url)
+        loadVideo(media.url, media.hls)
         video.currentTime = media.at
         if (!media.playing) video.pause()
       }
       sync()
     } else {
       video.controls = false
-      video.src = apk && media.url === '/sample.mp4' ? 'sample.mp4' : media.url
+      setVideoSource(apk && media.url === '/sample.mp4' ? 'sample.mp4' : media.url, media.hls, false)
       follow(media)
     }
   } else if (mine()) {
-    if (nativeUrl || sharingFrame) return
+    if (nativeUrl || keepPlayer) return
     if (!stream) return stop()
     $('screen').querySelector('iframe')?.remove()
+    releaseSource()
+    preview = youtube = null
+    $('stage').classList.remove('youtube')
+    video.removeAttribute('src')
     video.hidden = false
     video.muted = true
     video.srcObject = stream
@@ -684,18 +837,26 @@ document.addEventListener('visibilitychange', () => {
 // The Android host polls only the bundled shell. No privileged API is installed in websites.
 let nativeUrl = '',
   commands = []
+function browserFilterCommand(url) {
+  const youtubeSite = /(^|\.)youtube(?:-nocookie)?\.com$|(^|\.)youtu\.be$/.test(new URL(url).hostname)
+  return filterAds && !youtubeSite ? 'F1' : 'F0'
+}
 function nativeOpen(url) {
   // Replace the current document directly so Back skips intermediate blank pages.
   commands = commands.filter((command) => command !== 'Uabout:blank' && command !== 'H0')
   nativeUrl = url
   lastCheck = 0
   nativeResize()
-  commands.push('U' + url)
+  commands.push(browserFilterCommand(url), 'U' + url)
 }
 function nativeResize() {
   if (!nativeUrl) return
   const r = $('screen').getBoundingClientRect()
-  commands.push('T' + Math.round(r.top * devicePixelRatio), 'H' + Math.round(r.height * devicePixelRatio))
+  // The overlay is a sibling of the shell WebView. Discard stale keyboard
+  // animation frames so its position cannot lag behind the HTML layout.
+  commands = commands.filter((c) => c[0] !== 'T' && c[0] !== 'H')
+  const top = r.top - (viewport?.offsetTop || 0)
+  commands.push('T' + Math.round(top * devicePixelRatio), 'H' + Math.round(r.height * devicePixelRatio))
 }
 function nativeClose() {
   if (nativeUrl) commands = ['H0', 'Uabout:blank']
@@ -785,15 +946,73 @@ function nativeShare() {
     'J(' + start.toString() + ')(' + JSON.stringify(ice) + ',(' + playingVideo.toString() + ')())',
   )
 }
-// The browser tab is private until the sharer presses Share. Poll only for
-// navigation and a playing, visible video. Never copy signed media URLs.
-function inspectPage(v) {
+// This runs inside the site. Only inspect public frame URLs and the selected
+// Google result. Cross-origin player contents are intentionally inaccessible.
+function inspectPage(v, parseYoutube) {
+  const google =
+    /(^|\.)google\.(com|co\.in|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(location.hostname) &&
+    location.pathname === '/search'
+  const direct = parseYoutube(location.href)
+  const candidates = new Map()
+  function add(value) {
+    const yt = parseYoutube(value)
+    if (yt) candidates.set(yt.id, yt.url)
+  }
+  function visible(el) {
+    const r = el.getBoundingClientRect()
+    const w = Math.min(innerWidth, r.right) - Math.max(0, r.left)
+    const h = Math.min(innerHeight, r.bottom) - Math.max(0, r.top)
+    if (w < 20 || h < 12) return false
+    const styles = getComputedStyle(el)
+    if (styles.visibility === 'hidden' || styles.opacity === '0') return false
+    const hit = document.elementFromPoint(Math.max(0, r.left) + w / 2, Math.max(0, r.top) + h / 2)
+    return hit && el.contains(hit)
+  }
+  if (!direct) {
+    for (const frame of document.querySelectorAll('iframe[src]')) {
+      if (frame.clientWidth >= 160 && frame.clientHeight >= 90 && visible(frame)) add(frame.src)
+    }
+  }
+  let preview = false
+  if (google) {
+    const hash = new URLSearchParams(location.hash.slice(1))
+    const query = new URLSearchParams(location.search)
+    for (const params of [hash, query]) {
+      const descriptor = params.get('vld') || ''
+      const id = /(?:^|,)vid:([\w-]{11})(?:,|$)/.exec(descriptor)?.[1]
+      if (id || params.get('fpstate') === 'ive') preview = true
+      if (
+        id &&
+        (document.querySelector('a[href*="youtube.com/"],a[href*="youtu.be/"]') ||
+          /youtube/i.test(document.body?.innerText.slice(0, 3000) || ''))
+      ) {
+        add('https://www.youtube.com/watch?v=' + id)
+      }
+    }
+    for (const link of document.querySelectorAll('a[href],button,[role=button]')) {
+      if (
+        !/^visit(?: site)?$/i.test((link.getAttribute('aria-label') || link.textContent).trim()) ||
+        !visible(link)
+      )
+        continue
+      preview = true
+      if (!link.href) continue
+      const dest = new URL(link.href, location.href)
+      if (dest.origin === location.origin && dest.pathname === '/url')
+        add(dest.searchParams.get('url') || dest.searchParams.get('q'))
+      else add(dest.href)
+    }
+  }
+  const ad = !!document.querySelector('.html5-video-player.ad-showing,.html5-video-player.ad-interrupting')
   return {
     kind: 'page',
     url: location.href,
-    playing: !!v,
+    playing: !!v && !ad,
     protected: !!v?.mediaKeys,
-    at: v?.currentTime || 0,
+    at: ad ? 0 : v?.currentTime || 0,
+    selected: candidates.size === 1 ? candidates.values().next().value : null,
+    searchPreview: google && (preview || candidates.size > 0 || !!v),
+    ad,
   }
 }
 let currentPage = null,
@@ -805,7 +1024,9 @@ window.hostPoll = () => {
   if (mine()) return 'Jwindow.__vave?JSON.stringify(window.__vave.q.splice(0)):"gone"'
   if (Date.now() - lastCheck < 400) return ''
   lastCheck = Date.now()
-  return 'J(' + inspectPage.toString() + ')((' + playingVideo.toString() + ')())'
+  return (
+    'J(' + inspectPage.toString() + ')((' + playingVideo.toString() + ')(),' + youtubeVideo.toString() + ')'
+  )
 }
 window.hostReply = (value) => {
   if (!nativeUrl) return
@@ -820,6 +1041,9 @@ window.hostReply = (value) => {
       return
     }
     if (
+      currentPage?.selected !== value.selected ||
+      currentPage?.searchPreview !== value.searchPreview ||
+      currentPage?.ad !== value.ad ||
       currentPage?.url !== value.url ||
       currentPage?.playing !== value.playing ||
       currentPage?.protected !== value.protected
@@ -827,6 +1051,20 @@ window.hostReply = (value) => {
       hint()
     currentPage = value
     if (document.activeElement !== $('url')) $('url').value = value.url
+    if (youtubeVideo(value.selected)) {
+      $('share').disabled = false
+      hint('Share the selected YouTube video from the beginning.')
+      return
+    }
+    if (value.searchPreview || value.ad) {
+      $('share').disabled = true
+      hint(
+        value.ad
+          ? 'Wait for the video to start after the ad.'
+          : 'Tap Visit to open the video, or paste its YouTube link above.',
+      )
+      return
+    }
     const blocked = value.protected && !youtubeVideo(value.url)
     $('share').disabled = !value.playing || blocked
     if (blocked) hint('This player uses protected media and cannot be shared.')
@@ -901,6 +1139,8 @@ new ResizeObserver(() => {
   nativeResize()
 }).observe(document.body)
 if (apk) new ResizeObserver(nativeResize).observe($('screen'))
+initSiteVideo()
+updateAdFilter()
 draw()
 if (session) openSocket()
 else if (location.hash.length === 7) $('code').value = location.hash.slice(1)

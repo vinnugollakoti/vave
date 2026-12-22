@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY public ./public
-COPY server.js .
+COPY server.js media-discovery.js ./
 USER node
 EXPOSE 3000
 CMD ["node","server.js"]

@@ -1,0 +1,105 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { discover, publishedVideos } from './media-discovery.js'
+
+const page = 'https://video.example.test/watch'
+const dns = async () => [{ address: '8.8.8.8' }]
+function response(type, body = '', statusCode = 200, location) {
+  return Object.assign(Readable.from([Buffer.from(body)]), {
+    statusCode,
+    headers: { 'content-type': type, location },
+  })
+}
+
+test('extracts video tags and structured data, omits posters, audio and scripts', () => {
+  const html = `
+    <base href="https://cdn.example.test/path/">
+    <meta property="og:video:secure_url" content="movie?a=1&amp;b=2">
+    <video poster="/poster"><source src="movie?a=1&amp;b=2">
+    <source type="application/vnd.apple.mpegurl" src="/playlist"></video>
+    <audio><source src="/song"></audio>
+    <script>const video = '<video src="/pretend">'</script>
+    <script type="application/ld+json">{"@graph":[{"@type":"VideoObject","contentUrl":"../real"}]}</script>
+    <video src="data:video/mp4,bad"></video><video src="http://example.test/plain"></video>
+    <video src="https://name:pw@example.test/video"></video>
+  `
+  assert.deepEqual(publishedVideos(html, page), [
+    { url: 'https://cdn.example.test/path/movie?a=1&b=2', hls: false },
+    { url: 'https://cdn.example.test/playlist', hls: true },
+    { url: 'https://cdn.example.test/real', hls: false },
+  ])
+})
+test('uses MIME instead of a file extension and passes the checked address', async () => {
+  for (const [type, hls] of [
+    ['video/mp4; foo', false],
+    ['application/x-mpegURL', true],
+  ]) {
+    const request = async (url, address, signal) => {
+      assert.equal(url.href, page)
+      assert.equal(address, '8.8.8.8')
+      assert.ok(signal instanceof AbortSignal)
+      return response(type)
+    }
+    assert.deepEqual(await discover(page + '#secret', { dns, request }), [{ url: page, hls }])
+  }
+})
+test('rejects local addresses, credentials, invalid ports and mixed DNS answers before connecting', async () => {
+  const request = () => assert.fail('unexpected connection')
+  for (const url of [
+    'http://example.test',
+    'https://user:pw@example.test/',
+    'https://[::1]/',
+    'https://127.1',
+    'https://example.test:8443',
+    'https://a.local',
+    'file:///bad',
+  ]) {
+    assert.deepEqual(await discover(url, { dns, request }), [])
+  }
+  for (const address of ['10.0.0.5', '169.254.169.254', '127.0.0.1', '192.168.1.1', '::1', '100.64.0.1']) {
+    assert.deepEqual(
+      await discover(page, { dns: async () => [...(await dns()), { address }], request }),
+      [],
+    )
+  }
+})
+test('validates each redirect, bounds redirects and response size', async () => {
+  let calls = 0
+  const request = async () => {
+    calls++
+    return response('text/html', '', 302, 'https://second.example.test/')
+  }
+  assert.deepEqual(
+    await discover(page, {
+      dns: async (host) => (host.startsWith('second') ? [{ address: '172.16.0.1' }] : dns()),
+      request,
+    }),
+    [],
+  )
+  assert.equal(calls, 1)
+  calls = 0
+  await discover(page, { dns, request })
+  assert.equal(calls, 4)
+  const html = '<video src="first"></video>' + ' '.repeat(524288) + '<video src="last"></video>'
+  assert.deepEqual(await discover(page, { dns, request: async () => response('text/html', html) }), [
+    { url: 'https://video.example.test/first', hls: false },
+  ])
+  assert.deepEqual(await discover(page, { dns, request: async () => response('video/mp4', '', 403) }), [])
+})
+
+test('reads declarative sources from dynamic players without running their scripts', () => {
+  const html = `
+    <video data-src="/delayed.mp4"></video>
+    <script type="application/json">{"props":{"hlsUrl":"/playlist","sources":[
+      {"file":"/backup.webm"},{"src":"/poster.jpg"},{"src":"javascript:void(0)","type":"video/mp4"}
+    ]}}</script>
+    <script type="application/json">broken</script>
+    <script>window.player = {"videoUrl":"/unpublished"}</script>
+  `
+  assert.deepEqual(publishedVideos(html, page), [
+    { url: 'https://video.example.test/delayed.mp4', hls: false },
+    { url: 'https://video.example.test/playlist', hls: true },
+    { url: 'https://video.example.test/backup.webm', hls: false },
+  ])
+})
