@@ -8,7 +8,7 @@ Vave connects exactly two people with a six-character code. The PWA and Android 
 
 ### 1. Mac · Publish the update once
 
-Skip this section if your changes and `deploy.sh` are already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
+Skip this section if the latest changes to `deploy.sh` are already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
 
 <details>
 <summary>Show individual Mac commands to publish the new deployment script and README</summary>
@@ -30,7 +30,7 @@ git add README.md deploy.sh
 ```
 
 ```bash
-git commit -m "Simplify Vave deployment"
+git commit -m "Retry Vave startup checks after connection resets"
 ```
 
 ```bash
@@ -67,7 +67,7 @@ git pull --ff-only origin main
 bash deploy.sh
 ```
 
-Wait for **Vave is running**. Close all Vave tabs and installed app windows, then reopen [Vave](https://13.234.144.150/). Create a room and join from a second device to check playback and chat.
+Allow about 30 seconds for the startup checks. Wait for **Vave is running**. Close all Vave tabs and installed app windows, then reopen [Vave](https://13.234.144.150/). Create a room and join from a second device to check playback and chat.
 
 <details>
 <summary>Optional · Check the live app from your Mac</summary>
@@ -93,7 +93,25 @@ Look for `PASS` on each check. The test creates and closes a temporary room.
 
 The script updates the existing `vave-backend` Docker container behind Nginx. It preserves TURN and Android settings and leaves HTTPS unchanged. If startup checks fail, it tries to restore the previous version automatically.
 
-**Check the logs.**
+**If you saw a connection reset or a rollback**, check the current server first. A response of `200 OK` means the homepage is responding. If it works, leave it running. A second rollback could take you back another version.
+
+```bash
+curl -I https://13.234.144.150/
+```
+
+**Check which container is running.** The active container should be named `vave-backend` and show `Up`.
+
+```bash
+sudo docker ps -a --filter name=vave-backend
+```
+
+**Read the latest failed container’s logs** if the list shows a `vave-backend-failed-` container. These logs can show an application crash even after the old version is back.
+
+```bash
+sudo docker logs --tail 40 "$(sudo docker ps -a --filter name=vave-backend-failed- --format '{{.Names}}' | head -n 1)"
+```
+
+**Read the current container’s logs.**
 
 ```bash
 sudo docker logs --tail 80 vave-backend
