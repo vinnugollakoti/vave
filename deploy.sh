@@ -8,9 +8,32 @@ stamp=$(date -u +%Y%m%d-%H%M%S)
 saved="$HOME/.vave-previous"
 docker_cmd() { sudo docker "$@"; }
 
+# Docker may accept TCP connections before Node is ready, then reset them.
+# Retry every failed probe, including curl exit 56, for both startup and rollback.
 check_server() {
-  curl -fsS --max-time 5 --retry 5 --retry-connrefused --retry-delay 2 \
-    -o /dev/null http://127.0.0.1:3000/
+  local path result attempt deadline=$((SECONDS + 30))
+  echo "Waiting for Vave to respond…"
+  for ((attempt = 1; attempt <= 30; attempt++)); do
+    for path in "$@"; do
+      if result=$(curl -sS --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' \
+          "http://127.0.0.1:3000$path" 2>&1); then
+        [[ $result == 200 ]] || break
+      else
+        result="curl exit $? ${result%000}"
+        break
+      fi
+    done
+    if [[ $result == 200 ]]; then
+      return 0
+    fi
+    if (( SECONDS >= deadline || attempt == 30 )); then
+      break
+    fi
+    sleep 1
+  done
+  echo "Vave did not become ready. Last check for $path returned $result" >&2
+  docker_cmd logs --tail 40 "$name" >&2 || true
+  return 1
 }
 
 restore_previous() {
@@ -25,7 +48,7 @@ restore_previous() {
   docker_cmd rename "$backup" "$name"
   docker_cmd update --restart unless-stopped "$name"
   docker_cmd start "$name"
-  check_server
+  check_server /
   echo "Previous version restored."
 }
 
@@ -71,10 +94,7 @@ docker_cmd update --restart=no "$backup"
 docker_cmd stop "$backup"
 docker_cmd run -d --name "$name" --restart unless-stopped \
   -p 127.0.0.1:3000:3000 --env-file "$envfile" -e NODE_ENV=production "$image"
-check_server
-for asset in site-video.js video-data.js hls.js; do
-  curl -fsSI --max-time 5 -o /dev/null "http://127.0.0.1:3000/$asset"
-done
+check_server / /app.js /site-video.js /video-data.js /hls.js
 printf '%s\n' "$backup" > "$saved"
 switched=false
 echo "Vave is running. Open https://13.234.144.150/"
