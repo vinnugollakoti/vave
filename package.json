@@ -1,0 +1,18 @@
+{
+  "name": "vave",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "apk": "bash android/build.sh",
+    "smoke": "node smoke.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
