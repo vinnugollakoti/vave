@@ -16,6 +16,8 @@
     <script defer src="ad-filter.js"></script>
     <script defer src="youtube.js"></script>
     <script defer src="site-video.js"></script>
+    <script defer src="netflix.js"></script>
+    <script defer src="party-controls.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -170,10 +172,38 @@
           <h2>Choose a source</h2>
           <div class="services">
             <button id="chrome"><i class="chrome"></i>Chrome</button>
-            <button disabled><b class="netflix">N</b>Netflix<small>Coming soon</small></button>
+            <button id="netflix">
+              <b class="netflix" aria-hidden="true">N</b>Netflix<small>Watch together</small>
+            </button>
             <button disabled><b class="prime">prime</b>Prime Video<small>Coming soon</small></button>
           </div>
         </div>
+        <section id="netflixWatch" aria-label="Netflix watch party" hidden>
+          <div class="partyHead">
+            <strong><b class="netflix" aria-hidden="true">N</b><span id="netflixTitle"></span></strong>
+            <button id="partyDock" aria-pressed="false">PiP space</button>
+            <button id="endNetflix">End party</button>
+          </div>
+          <div id="pipSpace" hidden>Move the Netflix picture-in-picture window here</div>
+          <div class="partyTransport">
+            <button id="partyBack" aria-label="Rewind 10 seconds">−10s</button>
+            <div id="partyClock" aria-label="Shared timer">00:00</div>
+            <button id="partyForward" aria-label="Forward 10 seconds">+10s</button>
+          </div>
+          <div id="partyHint" role="status"></div>
+          <div class="partyActions">
+            <a class="netflixLink" id="openNetflix" target="_blank" rel="noopener noreferrer"
+              >Open Netflix ↗</a
+            >
+            <button id="partyAction" class="accent">I’m ready</button>
+          </div>
+          <div class="partyFoot">
+            <button id="partyLink" hidden>Link player</button>
+            <button id="partySync" hidden>Sync now</button>
+            <span id="partyStatus"></span>
+            <button id="partySeek">Set time</button>
+          </div>
+        </section>
         <div id="player" hidden>
           <div id="browser" hidden>
             <button id="back" aria-label="Close browser">

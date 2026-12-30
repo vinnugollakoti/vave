@@ -1,5 +1,5 @@
-importScripts('/ad-filter.js')
-const version = 'vave-9'
+importScripts('/ad-filter.js', '/netflix.js')
+const version = 'vave-11'
 const preferenceCache = 'settings-vave'
 const disabledKey = '/.filter-disabled'
 self.addEventListener('message', (event) => {
@@ -16,6 +16,8 @@ const shell = [
   '/',
   '/app.js',
   '/site-video.js',
+  '/netflix.js',
+  '/party-controls.js',
   '/video-data.js',
   '/ad-filter.js',
   '/youtube.js',
@@ -38,6 +40,22 @@ self.addEventListener('activate', (e) =>
 )
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
+  // A mobile share can contain text plus tracking parameters. Only pass
+  // the canonical title path to the app, and never auto-send it to a room.
+  if (url.origin === location.origin && url.pathname === '/share-title' && e.request.method === 'POST') {
+    e.respondWith(
+      (async () => {
+        let title
+        try {
+          const form = await e.request.formData()
+          title = netflixLink(form.get('url')) || netflixLink(form.get('text'))
+        } catch {}
+        const route = title ? new URL(title).pathname : 'invalid'
+        return Response.redirect(location.origin + '/#netflix=' + route, 303)
+      })(),
+    )
+    return
+  }
   if (VaveAds.matches(url)) {
     e.respondWith(caches.match(disabledKey).then((off) => (off ? fetch(e.request) : Response.error())))
     return

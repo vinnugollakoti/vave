@@ -73,7 +73,7 @@ function settings() {
 $('helpBtn').onclick = () =>
   modal(
     'How it works',
-    '1. Create a room and send your six-character code to one friend.\n\n2. Open Chrome in the room. Play a video, then select Share video to watch together. You can also paste a YouTube link.\n\n3. On supported browsers, Share tab lets you choose a tab with audio. Some sites block embedding or capture.\n\nLeaving ends the room and clears the chat for both people.',
+    '1. Create a room and send your six-character code to one friend.\n\n2. Open Chrome in the room. Play a video, then select Share video to watch together. You can also paste a YouTube link.\n\n3. On supported browsers, Share tab lets you choose a tab with audio. Some sites block embedding or capture.\n\n4. For Netflix, invite your friend with a title link. Each viewer plays it in Netflix. Link a supported player or follow the shared timer. Both people can control the room.\n\nLeaving ends the room and clears the chat for both people.',
     apk ? 'Server settings' : 'Got it',
     apk ? settings : null,
   )
@@ -87,6 +87,7 @@ function reset(message) {
   const old = ws
   ws = null
   old?.close()
+  pendingNetflix = null
   session = media = intent = null
   paired = online = false
   tries = 0
@@ -120,7 +121,7 @@ function openSocket() {
   lastPong = Date.now()
   sock.onopen = () => {
     if (sock !== ws) return
-    send(session ? { type: 'resume', ...session } : intent)
+    send({ ...(session ? { type: 'resume', ...session } : intent), netflix: true })
     ping()
   }
   sock.onmessage = (e) => {
@@ -129,6 +130,7 @@ function openSocket() {
   sock.onclose = (e) => {
     if (sock !== ws) return
     online = false
+    refreshNetflix()
     if (e.code === 4001) return reset('Room opened in another window.')
     $('status').textContent = 'Reconnecting…'
     if (!session && tries >= 3) return reset('Cannot reach the server. Check your connection.')
@@ -201,10 +203,13 @@ function receive(m) {
       }
       if (media?.session !== m.media?.session) changeMedia(m.media)
       else if (m.media?.mode === 'url' && !mine()) follow(m.media)
+      else if (m.media?.mode === 'netflix') updateNetflixState(m.media)
       break
     case 'presence':
       paired = m.paired
       online = m.online === 2
+      netflixAvailable = m.netflix === true
+      refreshNetflix()
       $('home').hidden = paired
       $('room').hidden = !paired
       $('waiting').hidden = paired
@@ -229,6 +234,9 @@ function receive(m) {
       break
     case 'media':
       changeMedia(m.media)
+      break
+    case 'netflix-state':
+      updateNetflixState(m.media)
       break
     case 'sync':
       if (media?.session === m.media.session) follow(m.media)
@@ -326,6 +334,7 @@ function sendChat(text) {
 function panel(name) {
   $('sources').hidden = name !== 'sources'
   $('player').hidden = name !== 'player'
+  $('netflixWatch').hidden = name !== 'netflix'
 }
 function hint(text = '') {
   if ($('hint').textContent === text && $('hint').hidden === !text) return
@@ -465,6 +474,10 @@ async function searchVideos(query) {
   }
 }
 function navigate(url) {
+  if (isNetflixSite(url)) {
+    cleanup()
+    return setupNetflix(url)
+  }
   if (filterAds && url !== '/sample.mp4' && VaveAds.matches(new URL(url))) {
     hint('Ad network blocked. Tap the shield to turn off filtering for this device.')
     return
@@ -545,6 +558,7 @@ video.onerror = () => {
   } else if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
 }
 function cleanup() {
+  clearNetflix()
   clearSite()
   youtube = null
   currentPage = null
@@ -686,7 +700,7 @@ function startLive(source, keepCurrentPlayer) {
   $('share').disabled = true
 }
 function changeMedia(next) {
-  if (!next || next.owner !== session.id) cleanup()
+  if (!next || next.owner !== session.id || next.mode === 'netflix') cleanup()
   media = next
   if (!media) return
   if (!youtube || media.mode === 'live') hint()
@@ -694,8 +708,9 @@ function changeMedia(next) {
   $('siteTools').hidden = true
   cancelDiscovery()
   browsing(false)
-  player()
   keepAwake()
+  if (media.mode === 'netflix') return showNetflix()
+  player()
   if (media.mode === 'url') {
     if (filterAds && media.url !== '/sample.mp4' && VaveAds.matches(new URL(media.url))) {
       hint('This shared link is on a blocked ad network. Stop sharing to choose another source.')
@@ -830,6 +845,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     keepAwake()
+    if (media?.mode === 'netflix' && session && Date.now() - lastPong > 23000) return openSocket()
     ping()
     sync()
   }
@@ -1019,6 +1035,7 @@ let currentPage = null,
   lastCheck = 0
 window.hostPoll = () => {
   if (commands.length) return commands.shift()
+  if (apk && media?.mode === 'netflix') return nativePartyPoll()
   if (!nativeUrl) return ''
   if (youtube) return 'Jwindow.vaveYT?.read()'
   if (mine()) return 'Jwindow.__vave?JSON.stringify(window.__vave.q.splice(0)):"gone"'
@@ -1140,6 +1157,7 @@ new ResizeObserver(() => {
 }).observe(document.body)
 if (apk) new ResizeObserver(nativeResize).observe($('screen'))
 initSiteVideo()
+initNetflix()
 updateAdFilter()
 draw()
 if (session) openSocket()

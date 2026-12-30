@@ -3,15 +3,23 @@ from pathlib import Path
 from check_branding import check_branding
 from struct import unpack_from
 from zipfile import ZipFile
-import hashlib, zlib
+import hashlib, zlib, sys
 
-with ZipFile('output/Vave.apk') as apk:
+apk_path=Path(sys.argv[1] if len(sys.argv)>1 else 'output/Vave.apk')
+with ZipFile(apk_path) as apk:
     assert apk.testzip() is None
     check_branding(apk)
     for item in Path('public').iterdir():
         assert apk.read('assets/'+item.name)==item.read_bytes()
     xml=apk.read('AndroidManifest.xml')
     dex=apk.read('classes.dex')
+    adapter=apk.read('classes2.dex')
+    assert adapter.startswith(b'dex\n')
+    assert unpack_from('<I',adapter,8)[0]==zlib.adler32(adapter[12:])
+    assert adapter[12:32]==hashlib.sha1(adapter[32:]).digest()
+    for item in [b'Lapp/vave/NetflixControls;',b'handle',b'getActiveSessions',b'com.netflix.mediaclient',b'seekTo']:
+        assert item in adapter
+    assert b'getActiveNotifications' not in adapter and b'onNotificationPosted' not in adapter
 
 def chunk(data, pos):
     kind, header, length=unpack_from('<HHI',data,pos)
@@ -45,7 +53,18 @@ while i<len(xml):
 assert not stack and 'activity' in elements and 'app.vave.Main' in pool
 assert attrs['uses-sdk']['targetSdkVersion']==36
 assert attrs['application']['usesCleartextTraffic']==0
-assert attrs['manifest']['versionCode']==8
+assert attrs['manifest']['versionCode']==11
+assert pool[attrs['manifest']['versionName']]=='0.11'
+assert pool[attrs['service']['name']]=='app.vave.NetflixControls'
+assert pool[attrs['service']['permission']]=='android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'
+assert attrs['service']['exported']==0
+assert attrs['activity']['launchMode']==2
+assert 'android.intent.action.SEND' in pool and 'text/plain' in pool
+assert b'onNewIntent' in dex and b'receiveShare' in adapter
+assert 'android.service.notification.default_filter_types' in pool
+assert 'android.service.notification.disabled_filter_types' in pool
+assert b'Lapp/vave/NetflixControls;' in dex and b'handle' in dex
+assert pool[attrs['manifest']['package']]=='app.vave'
 assert dex[:8]==b'dex\n035\0'
 assert unpack_from('<I',dex,8)[0]==zlib.adler32(dex[12:])
 assert dex[12:32]==hashlib.sha1(dex[32:]).digest()
@@ -79,13 +98,20 @@ for kind in (4,5):
     assert ids==sorted(set(ids))
 cls,_,parent,interfaces,_,_,data,_=rows(6,'<8I',32)[0]
 assert types[cls]=='Lapp/vave/Main;' and types[parent]=='Landroid/app/Activity;'
-assert dex[data:data+4]==bytes([0,4,1,3])
+assert dex[data:data+4]==bytes([0,4,1,4])
 assert len(rows(6,'<8I',32))==2
 cls,_,parent,_,_,_,data,_=rows(6,'<8I',32)[1]
 assert types[cls]=='Lapp/vave/NetworkFilter;' and types[parent]=='Landroid/webkit/WebViewClient;'
 assert dex[data:data+6]==bytes([0,1,1,1,5,18])
 assert 'shouldInterceptRequest' in strings
+assert {'android.intent.action.VIEW','startActivity','createChooser'} <= set(strings)
 import re
+netflix=re.compile(next(s for s in strings if s.startswith('https://www[.]netflix')))
+assert netflix.fullmatch('https://www.netflix.com/watch/12345')
+assert netflix.fullmatch('https://www.netflix.com/title/12345')
+assert netflix.fullmatch('https://www.netflix.com/')
+assert not netflix.fullmatch('https://www.netflix.com.evil.test/watch/12345')
+assert not netflix.fullmatch('https://www.netflix.com/watch/12345?redirect=elsewhere')
 matcher=re.compile(next(s for s in strings if s.startswith('(?i)')))
 for domain in Path('public/ad-filter.js').read_text().split(chr(96))[1].split():
     assert matcher.fullmatch(domain) and matcher.fullmatch('cdn.'+domain.upper()+'.')
@@ -148,5 +174,5 @@ def verify_v2(blob):
         assert run(['openssl','pkey','-pubin','-in',str(pub),'-outform','DER'],capture_output=True,check=True).stdout==public
         run(['openssl','dgst','-sha256','-verify',str(pub),'-signature',str(signature_path)],input=signed,check=True)
 
-verify_v2(Path('output/Vave.apk').read_bytes())
+verify_v2(apk_path.read_bytes())
 print('Verified APK v2 signed payload and content digest.')

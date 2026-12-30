@@ -4,14 +4,20 @@ Vave connects exactly two people with a six-character code. The PWA and Android 
 
 ## Deploy the backend and PWA to AWS
 
-**One update deploys the backend and PWA together.** Run each line separately. Stop if a command fails. Updating disconnects active rooms and clears their chat.
+**One update deploys the backend and PWA together.** Netflix parties also require the new PWA or Android APK 0.11 on both devices. Run each line separately. Stop if a command fails. Updating disconnects active rooms and clears their chat.
+
+### New Ubuntu instance
+
+1. In the original AWS region, open **EC2 → Elastic IPs**. Select **13.234.144.150 → Actions → Associate Elastic IP address → Instance**. Choose the new instance and its primary private IP. Confirm the association. If already attached to the new instance, skip this step. Check the instance ID before moving an address serving another machine. [AWS Elastic IP guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html)
+2. Use a public subnet with a route to an internet gateway. Allow inbound TCP **80** and **443** from anywhere over IPv4. For direct SSH, restrict TCP **22** to your IP. Keep port **3000** private. Leave instance metadata enabled. Connect using the new instance’s key or the AWS console. If SSH warns about a changed host key, verify the new fingerprint in the EC2 system log before updating the saved key.
+3. Publish the local project in step 1 below first. The new instance needs the version containing `setup-aws.sh`. Then follow **step 2A** once. Use **2B** for future updates.
 
 ### 1. Mac · Publish the update once
 
-Skip this section if the latest changes to `deploy.sh` are already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
+Skip this section if this update is already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
 
 <details>
-<summary>Show individual Mac commands to publish the new deployment script and README</summary>
+<summary>Show individual Mac commands to publish the update</summary>
 
 Open Terminal on your Mac.
 
@@ -26,11 +32,11 @@ git status --short --branch
 Check that you’re on `main` and only the intended changes are staged.
 
 ```bash
-git add README.md deploy.sh
+git add -- README.md setup-aws.sh deploy.sh server.js public android netflix-helper netflix.test.js netflix-smoke.js rooms.test.js smoke.js check-live.js
 ```
 
 ```bash
-git commit -m "Retry Vave startup checks after connection resets"
+git commit -m "Add Ubuntu first install and Netflix watch controls"
 ```
 
 ```bash
@@ -39,7 +45,43 @@ git push origin main
 
 </details>
 
-### 2. AWS Ubuntu · Update Vave
+### 2A. Fresh Ubuntu server · Run once
+
+Use a dedicated Ubuntu instance with a sudo-enabled user. Run one command at a time as `ubuntu`.
+
+```bash
+sudo apt-get update
+```
+
+```bash
+sudo apt-get install -y git curl
+```
+
+```bash
+git clone https://github.com/vinnugollakoti/vave.git ~/vave
+```
+
+```bash
+cd ~/vave
+```
+
+```bash
+bash setup-aws.sh
+```
+
+If you already cloned the repository, skip the clone, enter the folder and pull the latest main branch before running setup. Answer Certbot’s prompts. Setup checks the Elastic IP, installs Docker, Nginx and Certbot, requests a new certificate and starts the backend and PWA together. Keep port 80 open for renewals. The Certbot snap schedules renewal and the installed hook reloads Nginx. [Let’s Encrypt IP certificate guide](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
+
+**Check renewal on Ubuntu.**
+
+```bash
+sudo /snap/bin/certbot renew --dry-run
+```
+
+Open [Vave](https://13.234.144.150/) from your phone. Test joining a room and exchanging messages. Run the optional Mac check below for WebSocket and API verification. You can skip step 2B today.
+
+The previous machine’s rooms and chat were in memory. If you used a TURN relay, restore its configuration separately for live sharing across restrictive networks. A fresh install starts without relay credentials. Keep secrets out of GitHub.
+
+### 2B. Existing Ubuntu server · Update Vave
 
 Connect to your Ubuntu instance at **13.234.144.150**. Run these four lines in the same session.
 
@@ -145,6 +187,27 @@ Open http://localhost:3000 in two separate tabs. On two phones on the same trust
 3. Try pausing and seeking, exchanging messages, and briefly disconnecting one phone. **Stop** returns both users to source selection. Leaving ends the room when the server receives the exit message.
 4. For your own content, use public direct HTTPS video links or compatible websites. Direct links are sent in full to the other person and held by the server during playback. Avoid private links or URLs containing access credentials. Only share content you have permission to share.
 
+## Netflix watch parties
+
+**Both people need access to the same title on Netflix.** A phone with Netflix and the Vave PWA can invite a friend using Vave for Android. Each device gets its own video and audio from [Netflix](https://help.netflix.com/en/node/14361). Vave sends a clean title link, optional label, readiness and timer updates. It cannot forward one viewer’s protected stream, sign someone into Netflix or play a Netflix movie inside the Vave screen.
+
+1. Deploy the backend and PWA above. Close and reopen all Vave windows. Install the new `output/Vave.apk` on the Android receiver. Join the same room.
+2. In the Netflix app, [share a title](https://help.netflix.com/en/node/464). Choose Vave if the installed PWA appears in your share sheet, or copy the link. Return to the connected room, tap **Netflix**, check or paste the link, and tap **Invite to watch**. A series link can open the show page. Agree on the episode in chat or use the exact episode’s watch link.
+3. Both viewers tap **Open Netflix** and start the title. On Android choose the Netflix app when prompted. On phones that support [Netflix picture-in-picture](https://help.netflix.com/en/node/588724338955364), switch back to Vave while the video plays. Move the floating window above chat and pause using Netflix’s controls.
+4. Set the room time. In the Android APK, **Link player** can follow the active Netflix app through [Android media sessions](https://developer.android.com/reference/android/media/session/MediaSessionManager). This experimental option requires broad notification access. Vave does not read notifications. If you choose to enable it, return to the room and tap **Link player** again. Check the correct episode yourself. **Unlink** stops control. Revoke the permission separately in Android settings. If Android or Netflix declines access, use manual playback.
+5. Both tap **I’m ready**. After the five-second countdown, start unlinked players manually. The mobile PWA controls the room but cannot control the Netflix app directly. Use **PiP space** to leave room for the floating player. Tap **Controls** to return.
+6. Either viewer can pause, resume or jump ten seconds. Linked players try to follow when Vave is active and the player supports the operation. **Sync now** retries the room position after buffering. Ads, player restrictions and app suspension may interrupt sync. **End party** keeps chat open. Stop Netflix separately.
+
+The timer can survive an app switch. A disconnected viewer can return for up to three hours during playback if the original Vave session and server are still running. Fully closing the app or restarting the server can end the session.
+
+### Optional desktop Chrome controls
+
+On each desktop, extract `output/Vave-Watch-Controls.zip` or use the `netflix-helper` directory. In `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the folder containing the manifest. Refresh [Vave](https://13.234.144.150/) after installing.
+
+Use the exact `https://www.netflix.com/watch/…` link from the playing episode in one Vave party. Open that same episode on Netflix in the same Chrome profile. Click **Vave Watch Controls** on the Netflix tab to link it. The helper uses standard browser player controls to follow Vave's timer, including pause and seek requests. After the countdown and initial sync, player changes can update the room too. Click the extension again to unlink.
+
+The badge shows **ON** when linked, **?** when no matching timer is available and **!** when playback needs attention. A different episode or a new room requires linking again. If Netflix rejects a control, follow the timer manually. The helper is independent of the ad filter. It requests temporary access to the selected player tab and reads the timer on the configured Vave origin. It does not capture media or collect login information.
+
 ## Watch a website video in the PWA
 
 Deploy the backend and web files together using [the AWS guide](#deploy-the-backend-and-pwa-to-aws). Close all Vave windows and reopen the PWA after deployment.
@@ -163,7 +226,7 @@ The PWA uses native HLS playback when available and loads [hls.js](https://githu
 
 Tap the **shield** beside the browser address bar to toggle filtering. It starts enabled and remembers the choice on the device. If a site breaks, turn it off and reopen the page. The filter checks a local list of 25 ad network domains and their subdomains. It does not send browsing history to a filtering provider.
 
-- **Android** checks WebView website requests before loading matching resources. Install `output/Vave-0.8.apk` to get the native filter.
+- **Android** checks WebView website requests before loading matching resources. Install `output/Vave.apk` to get the native filter.
 - **PWA** checks URLs opened by Vave and requests that pass through its service worker. Deploy the updated PWA using the AWS instructions above. A PWA cannot generally filter requests made inside a third-party frame. The optional Chrome helper extends filtering into embedded sites on desktop.
 - **YouTube** ads remain in the official player, as required by the [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies). Ads delivered from the same host as normal site content, ads stitched into a stream and unlisted services can still appear.
 
@@ -186,9 +249,9 @@ The test suite exercises the PWA filter, simulated Chrome extension rule updates
 
 ## Android
 
-Install the self-signed **output/Vave-0.8.apk** on a test phone running Android 8 or later with an up-to-date Android System WebView. A fresh local build writes **output/Vave.apk**. Android defaults to https://13.234.144.150 and keeps previously saved HTTPS server overrides. Use **? → Server settings** to change it. The PWA connects to its hosting origin. Open https://13.234.144.150/ to use the same server.
+Install the self-signed **output/Vave.apk** on a test phone running Android 8 or later with an up-to-date Android System WebView. Android defaults to https://13.234.144.150 and keeps previously saved HTTPS server overrides. Use **? → Server settings** to change it. The PWA connects to its hosting origin. Open https://13.234.144.150/ to use the same server.
 
-The Android SDK and a device were unavailable during development. The offline debug build uses Python to emit a binary manifest and a small Dalvik activity, then signs it with JDK tools. Run `npm run apk` to rebuild. Version 0.8 targets Android 16 (API 36), requires HTTPS and uses APK Signature Scheme v2. The build prefers Android SDK apksigner on PATH and otherwise uses the JDK offline signer. Verification requires OpenSSL. The local debug key is in output/debug.p12. Keep it out of distribution. The included checks inspect package structure, target API, signed contents and APK v2 signature. Installation, native runtime behavior, keyboard resizing, audio, and browser compatibility still need verification on hardware. Use a current SDK build and production signing before store distribution.
+The debug build uses Python for the manifest and activity, plus Java for the Android media adapter. Its first build downloads checksum-pinned Android API 36 and D8 tools from Google. It requires a JDK, curl, unzip and shasum. Run `npm run apk` to rebuild. After signing and verification, the build replaces `output/Vave.apk` and removes older `output/Vave-*.apk` files. A failed verification leaves the previous APK in place. Version 0.11 targets Android 16 (API 36), requires HTTPS and uses APK Signature Scheme v2. The build prefers Android SDK apksigner on PATH and otherwise uses the JDK offline signer. Verification requires OpenSSL. The local debug key is in output/debug.p12. Keep it out of distribution. The included checks inspect package structure, target API, signed contents and APK v2 signature. Installation, native runtime behavior, keyboard resizing, audio, and browser compatibility still need verification on hardware. Use a current SDK build and production signing before store distribution.
 
 ### Android branding
 
@@ -214,7 +277,7 @@ watch.example.com {
 }
 ```
 
-Open the HTTPS address and use **Install app** or **Add to Home Screen** in the browser. The service worker caches the interface. Pairing, chat and remote playback require connectivity. The PWA uses an embedded frame for sites that permit it. On browsers supporting region capture, choose the current Vave tab with audio when sharing an embedded player. **Share tab** can share a separate video tab with audio on supported desktop browsers. Mobile browsers often restrict capture. Use direct video links or the sample as the portable option. Netflix and Prime Video are disabled.
+Open the HTTPS address and use **Install app** or **Add to Home Screen** in the browser. The service worker caches the interface. Pairing, chat and remote playback require connectivity. The PWA uses an embedded frame for sites that permit it. On browsers supporting region capture, choose the current Vave tab with audio when sharing an embedded player. **Share tab** can share a separate video tab with audio on supported desktop browsers. Mobile browsers often restrict capture. Use direct video links or the sample as the portable option. Netflix uses a separate [watch party](#netflix-watch-parties). Prime Video remains disabled.
 
 For live sharing across different networks, configure a TURN service with shared-secret authentication. Provide its settings only to the server through environment variables. Example values follow.
 
@@ -232,9 +295,11 @@ The server issues temporary relay credentials. Without TURN, direct WebRTC conne
 - The Node HTTP server serves the web app and supports byte-range video requests. WebSockets carry presence, chat, playback timing, and WebRTC signaling. Media bytes from live sessions travel through WebRTC directly or through TURN.
 - For direct links, each device downloads the original video with audio. The host sends playback events and a timing update every 1.5 seconds. The viewer estimates the server clock, adjusts playback speed for small differences, and seeks for larger drift. Playback depends on bandwidth, codec support and buffering on both devices.
 - For live video, Android captures the playing element. The PWA captures a permitted playing element, a local video or a user-selected tab with audio. An independent WebSocket keeps chat usable during media negotiation. The native activity exchanges commands with the bundled app and evaluates capture code in the other WebView. No JavaScript interface is installed on remote pages.
-- A room holds the last 100 messages in RAM. Clients queue up to 30 pending messages in memory and retry with deduplication. A temporary token in session storage reserves the seat for two minutes after a disconnect. Closing a room or restarting the server clears state. A page reload can require starting live capture again. Background suspension, server outages and network changes can interrupt playback.
+- A room holds the last 100 messages in RAM. Clients queue up to 30 pending messages in memory and retry with deduplication. A temporary token in session storage reserves the seat for two minutes after a disconnect. During a running Netflix timer, the server keeps the room, title and chat in memory for up to three hours after disconnection so you can switch apps. Select **End room** to clear the room immediately. Closing a room or restarting the server clears state. A page reload can require starting live capture again. Background suspension, server outages and network changes can interrupt playback.
 
 ## Verification
+
+The Netflix checks use simulated title links and a sample video. Run `node netflix-smoke.js` with the full Playwright Chromium browser installed to exercise the desktop helper. This uses an isolated test copy with simulated toolbar activation and local media. Test real signed-in Netflix playback, Android intent handling, the mobile share sheet and picture-in-picture on physical devices separately.
 
 ```sh
 npm test
