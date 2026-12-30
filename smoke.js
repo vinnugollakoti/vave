@@ -235,6 +235,49 @@ try {
   await chat(b, 'Still here', a)
   await b.click('#stop')
   await a.waitForSelector('#chrome')
+  // Netflix opens separately. Room state must never receive tracking parameters,
+  // Netflix credentials, or media bytes.
+  await a.click('#netflix')
+  await shot(a, 'netflix-invite')
+  await a.fill('#netflixAddress', 'https://netflix.com.invalid/title/12345')
+  await a.click('#confirm')
+  await a.waitForSelector('#netflixError')
+  assert.equal(rooms.get(code).media, null)
+  await a.fill('#netflixAddress', 'https://www.netflix.com/in/watch/12345678?track=private#frag')
+  await a.fill('#netflixLabel', 'Movie night')
+  await a.click('#confirm')
+  await b.waitForSelector('#netflixWatch')
+  assert.equal(await b.getAttribute('#openNetflix', 'href'), 'https://www.netflix.com/watch/12345678')
+  assert.equal(await b.innerText('#netflixTitle'), 'Movie night')
+  assert.equal(await b.locator('iframe').count(), 0)
+  await b.click('#partySeek')
+  await b.fill('#partyTimeInput', '02:65')
+  await b.click('#confirm')
+  assert.ok(await b.isVisible('#partyTimeInput'))
+  await b.fill('#partyTimeInput', '02:10')
+  await b.click('#confirm')
+  await a.getByText('02:10', { exact: true }).waitFor()
+  await a.click('#partyAction')
+  await b.getByText('Your friend is ready').waitFor()
+  await shot(b, 'netflix-room')
+  await b.click('#partyAction')
+  await a.getByText(/Play in/).waitFor()
+  assert.equal(await a.evaluate(() => media.now), await b.evaluate(() => media.now))
+  await chat(a, 'Ready for the movie', b)
+  await b.waitForFunction(
+    () => document.querySelector('#partyAction').textContent === 'Pause',
+    null,
+    { timeout: 7500 },
+  )
+  await b.click('#partyAction')
+  await a.waitForFunction(() => media && !media.playing && media.at >= 130)
+  await b.reload()
+  await b.waitForSelector('#partyClock')
+  assert.equal(await b.innerText('#partyClock'), await a.innerText('#partyClock'))
+  await b.click('#endNetflix')
+  await a.waitForSelector('#chrome')
+  assert.equal(await a.getAttribute('#netflixWatch', 'data-clock'), null)
+  console.log('PASS Netflix invite, shared timer, pause, reconnect and chat')
   // Simulate a browser without tab capture. Test website discovery, link
   // synchronization and native media-element capture as separate paths.
   await a.evaluate(() => {
@@ -519,6 +562,117 @@ try {
   await web.waitForSelector('#chrome')
   await chat(mobile, 'Android to PWA', web)
   await chat(web, 'PWA to Android', mobile)
+  // PWA sender, Android shell receiver. Exercise a mobile share handed
+  // back from a separate PWA window, then simulate an app switch.
+  const incoming = await ctx.newPage()
+  await incoming.goto('https://13.234.144.150/#netflix=/watch/24681012')
+  await web.waitForFunction(() => pendingNetflix?.endsWith('/watch/24681012'))
+  await incoming.close()
+  await web.click('#netflix')
+  assert.equal(await web.inputValue('#netflixAddress'), 'https://www.netflix.com/watch/24681012')
+  assert.ok(await mobile.isVisible('#chrome'))
+  await web.click('#confirm')
+  await mobile.waitForSelector('#netflixWatch')
+  await mobile.click('#openNetflix')
+  assert.ok(
+    await mobile.evaluate(
+      () => commands.includes('Nhttps://www.netflix.com/watch/24681012') && !nativeUrl && !stream,
+    ),
+  )
+  // The Android runtime itself is exercised on-device. Here the native side
+  // is simulated at the exact command boundary used by the APK.
+  await mobile.evaluate(() => {
+    window.nextNative = () => {
+      let message
+      while ((message = hostPoll())) {
+        if (message.startsWith('M')) return JSON.parse(message.slice(1))
+      }
+    }
+  })
+  await mobile.click('#partyLink')
+  await mobile.click('#confirm')
+  const attempted = await mobile.evaluate(() => nextNative())
+  assert.equal(attempted.op, 'link')
+  await mobile.evaluate(({id})=> vaveNetflixStatus({id, error:'permission'}),attempted)
+  assert.match(await mobile.innerText('#details'), /broad permission/)
+  await mobile.click('#dismiss')
+  assert.equal(await mobile.innerText('#partyLink'), 'Link player')
+  assert.equal(await mobile.evaluate(()=>nextNative().op),'unlink')
+  await mobile.click('#partyLink')
+  await mobile.click('#confirm')
+  const initial = await mobile.evaluate(()=>{
+    const request = nextNative()
+    vaveNetflixStatus({id:request.id,key:''})
+    return nextNative()
+  })
+  assert.equal(initial.op,'apply')
+  assert.equal(initial.playing,false)
+  assert.equal(initial.at,0)
+  await mobile.click('#partyAction')
+  await web.click('#partyAction')
+  await mobile.getByText(/Play in/).waitFor()
+  await mobile.waitForFunction(
+    () => media?.playing && media.now < Date.now() + offset,
+    {},
+    { timeout: 7500 },
+  )
+  const started = await mobile.evaluate(()=>nextNative())
+  assert.equal(started.playing,true)
+  await mobile.evaluate(s => vaveNetflixStatus(s),started)
+  await mobile.getByText('In sync',{exact:true}).waitFor()
+  await mobile.click('#partyDock')
+  assert.equal(await mobile.isVisible('#pipSpace'),true)
+  assert.equal(await mobile.isVisible('#partyAction'),true)
+  await shot(mobile,'netflix-pip')
+  await mobile.click('#partyDock')
+  await web.click('#partyForward')
+  await mobile.waitForFunction(()=>media.at>=10)
+  const jumped = await mobile.evaluate(()=>nextNative())
+  assert.ok(jumped.at>=10)
+  await mobile.evaluate(s=>{
+    vaveNetflixStatus(s)
+    vaveNetflixStatus({...s, playing:false,at:11.25})
+  },jumped)
+  await web.waitForFunction(()=>!media.playing && media.at===11.25)
+  await web.click('#partyAction')
+  await mobile.waitForFunction(()=>media.playing)
+  const resume = await mobile.evaluate(()=>nextNative())
+  assert.equal(resume.playing,true)
+  await mobile.evaluate(s=>vaveNetflixStatus(s),resume)
+  await mobile.click('#partySync')
+  await web.waitForFunction(key=>partyPosition().key!==key,resume.key)
+  await mobile.evaluate(s=>vaveNetflixStatus({...s, playing:false}),resume)
+  assert.equal(await web.evaluate(()=>media.playing),true)
+  await mobile.click('#partyLink')
+  assert.equal(await mobile.evaluate(()=>nextNative().op),'unlink')
+  await mobile.evaluate(() => {
+    lastPong = 0
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await mobile.waitForFunction(
+    () => ws.readyState === 1 && online && media?.mode === 'netflix' && media.playing && lastPong > 0,
+  )
+  await chat(mobile, 'Back from Netflix', web)
+  await mobile.click('#endNetflix')
+  await web.waitForSelector('#chrome')
+  console.log('PASS PWA to Android shell, manual fallback, simulated player sync in both directions, PiP layout and chat')
+  await mobile.evaluate(()=>vaveNetflixShare('https://www.netflix.com/watch/13579?secret=ignore'))
+  assert.equal(await mobile.inputValue('#netflixAddress'), 'https://www.netflix.com/watch/13579')
+  assert.ok(await web.isVisible('#chrome'))
+  await mobile.click('#dismiss')
+  await mobile.click('#chrome')
+  await mobile.fill('#url', 'https://netflix.com/browse?jbv=12345678&private=1')
+  await mobile.press('#url', 'Enter')
+  assert.equal(await mobile.inputValue('#netflixAddress'), 'https://www.netflix.com/title/12345678')
+  await mobile.click('#confirm')
+  await web.waitForSelector('#netflixWatch')
+  await mobile.click('#openNetflix')
+  assert.ok(
+    await mobile.evaluate(() => commands.includes('Nhttps://www.netflix.com/title/12345678') && !nativeUrl),
+  )
+  assert.ok(await mobile.isVisible('#chat'))
+  await mobile.click('#endNetflix')
+  await web.waitForSelector('#chrome')
   await mobile.click('#chrome')
   assert.ok(await mobile.isDisabled('#share'))
   assert.ok(await mobile.evaluate(() => commands.includes('Uhttps://www.google.com/')))

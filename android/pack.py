@@ -1,9 +1,9 @@
-"""Offline Android debug packager. Emits binary XML and Dalvik 035 for one activity."""
+"""Android debug packager. Emits binary XML and Dalvik 035 for one activity."""
 from struct import pack_into
 from branding import ICON, THEME, h, u, pad, xml, write_resources
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
-import hashlib, zlib, re
+import hashlib, zlib, re, sys
 
 def leb(n): return bytes([n]) if n<128 else bytes([128|(n&127)])+leb(n>>7)
 def manifest():
@@ -11,17 +11,24 @@ def manifest():
          'configChanges':0x101001f,'windowSoftInputMode':0x101022b,'minSdkVersion':0x101020c,
          'versionCode':0x101021b,'versionName':0x101021c,'targetSdkVersion':0x1010270,
          'allowBackup':0x1010280,'hardwareAccelerated':0x10102d3,'usesCleartextTraffic':0x10104ec}
-    ids.update(icon=0x01010002,roundIcon=0x0101052c)
+    ids.update(launchMode=0x0101001d,mimeType=0x01010026,permission=0x01010006,value=0x01010024,icon=0x01010002,roundIcon=0x0101052c)
     return xml(ids,manifest_root)
 
 def manifest_root(tag):
     launcher=tag('intent-filter',{},tag('action',{'name':'android.intent.action.MAIN'})+
                  tag('category',{'name':'android.intent.category.LAUNCHER'}))
+    share=tag('intent-filter',{'label':'Watch in Vave'},tag('action',{'name':'android.intent.action.SEND'})+
+              tag('category',{'name':'android.intent.category.DEFAULT'})+tag('data',{'mimeType':'text/plain'}))
     activity=tag('activity',{'name':'app.vave.Main','exported':(18,0xffffffff),
-        'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher)
+        'launchMode':(16,2),'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher+share)
+    service=tag('service',{'name':'app.vave.NetflixControls','exported':(18,0),
+        'label':'Vave playback controls','permission':'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'},
+        tag('intent-filter',{},tag('action',{'name':'android.service.notification.NotificationListenerService'}))+
+        tag('meta-data',{'name':'android.service.notification.default_filter_types','value':''})+
+        tag('meta-data',{'name':'android.service.notification.disabled_filter_types','value':'conversations|alerting|ongoing|silent'}))
     app=tag('application',{'label':'Vave','icon':(1,ICON),'roundIcon':(1,ICON),'theme':(1,THEME),'allowBackup':(18,0),
-        'hardwareAccelerated':(18,0xffffffff),'usesCleartextTraffic':(18,0)},activity)
-    root=tag('manifest',{'package':'app.vave','versionCode':(16,8),'versionName':'0.8'},
+        'hardwareAccelerated':(18,0xffffffff),'usesCleartextTraffic':(18,0)},activity+service)
+    root=tag('manifest',{'package':'app.vave','versionCode':(16,11),'versionName':'0.11'},
         tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,36)})+
         tag('uses-permission',{'name':'android.permission.INTERNET'})+
         tag('uses-permission',{'name':'android.permission.ACCESS_NETWORK_STATE'})+app)
@@ -41,6 +48,7 @@ Filter='Lapp/vave/NetworkFilter;'
 Request='Landroid/webkit/WebResourceRequest;'
 Response='Landroid/webkit/WebResourceResponse;'
 Uri='Landroid/net/Uri;'
+Intent='Landroid/content/Intent;'
 Pattern='Ljava/util/regex/Pattern;'
 Matcher='Ljava/util/regex/Matcher;'
 domains=Path('public/ad-filter.js').read_text().split(chr(96))[1].split()
@@ -61,6 +69,7 @@ def method(cls,name,result,*args):
     return cls,name,(result,args)
 ctor=method(Main,'<init>','V')
 create=method(Main,'onCreate','V',Bundle)
+incoming=method(Main,'onNewIntent','V',Intent)
 run=method(Main,'run','V')
 receive=method(Main,'onReceiveValue','V',Obj)
 filter_ctor=method(Filter,'<init>','V')
@@ -134,6 +143,12 @@ def assemble():
     call(Web,'loadUrl','V',[Str],[1,3])
     schedule();finish(create,2)
 
+    call(Activity,'onNewIntent','V',[Intent],[10,11],0x6f)
+    call(Activity,'setIntent','V',[Intent],[10,11])
+    field(1,'shell')
+    call('Lapp/vave/NetflixControls;','receiveShare','V',[Activity,Web],[10,1],0x71)
+    emit(0xe);finish(incoming,2)
+
     field(1,'shell')
     literal(2,'window.hostPoll ? encodeURIComponent(window.hostPoll()) : ""')
     evaluate(1,2,10)
@@ -162,8 +177,30 @@ def assemble():
     const(2,1)
     call(Str,'charAt','C',['I'],[11,2]);result(4,False)
     field(5,'page')
-    for command in 'UJTHYBF':
+    for command in 'UJTHYBFNMI':
         const(6,ord(command));jump(command,0x32+4*256+6*4096)
+    jump('end')
+    label('I')
+    field(6,'shell')
+    call('Lapp/vave/NetflixControls;','receiveShare','V',[Activity,Web],[10,6],0x71)
+    jump('end')
+    label('M')
+    field(6,'shell')
+    call('Lapp/vave/NetflixControls;','handle','V',[Web,Str],[6,3],0x71)
+    jump('end')
+    label('N')
+    # Launch only canonical Netflix links outside both WebViews. A chooser
+    # lets Android select the installed app or a browser and keeps Vave open.
+    literal(6,r'https://www[.]netflix[.]com/(?:(?:watch|title)/[1-9][0-9]{0,11})?')
+    call(Str,'matches','Z',[Str],[3,6]);result(7,False)
+    zero(7,'end')
+    call(Uri,'parse',Uri,[Str],[3],0x71);result(6)
+    new(7,Intent)
+    literal(8,'android.intent.action.VIEW')
+    init(Intent,[Str,Uri],7,8,6)
+    literal(8,'Open Netflix')
+    call(Intent,'createChooser',Intent,[Intent,'Ljava/lang/CharSequence;'],[7,8],0x71);result(7)
+    call(Activity,'startActivity','V',[Intent],[10,7])
     jump('end')
     label('F')
     literal(6,'1')
@@ -274,9 +311,9 @@ def dex():
     for key in sorted(code):
         functions[key]=len(file)
         file.extend(pad(code[key]))
-    class_data=leb(0)+leb(4)+leb(1)+leb(3)
+    class_data=leb(0)+leb(4)+leb(1)+leb(4)
     for i in range(4):class_data+=leb(1)+leb(2)
-    for group in [[ctor],sorted([create,run,receive])]:
+    for group in [[ctor],sorted([create,incoming,run,receive])]:
         prev=0
         for key in group:
             class_data+=leb(M(key)-prev)+leb(0x10001 if key==ctor else 1)+leb(functions[key])
@@ -299,9 +336,10 @@ def dex():
     return file
 
 if __name__=='__main__':
-    with ZipFile('output/Vave.apk','w',ZIP_DEFLATED) as apk:
+    with ZipFile(sys.argv[1],'w',ZIP_DEFLATED) as apk:
         write_resources(apk)
         apk.writestr('AndroidManifest.xml',manifest())
         apk.writestr('classes.dex',dex())
+        apk.write(sys.argv[2],'classes2.dex')
         for asset in Path('public').iterdir():
             if asset.is_file():apk.write(asset,'assets/'+asset.name)

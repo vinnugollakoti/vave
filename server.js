@@ -43,6 +43,57 @@ function end(room) {
   }
 }
 let activeLookups = 0
+
+// Both devices play locally through Netflix. The server only coordinates a
+// title, readiness and a reference clock. No player or credential access.
+function pauseNetflix(media, now) {
+  if (now < media.now) media.started = false
+  if (media.playing) media.at += Math.max(0, now - media.now) / 1000
+  media.now = now
+  media.playing = false
+  media.ready = [false, false]
+}
+
+function updateNetflix(room, me, m, now) {
+  const media = room.media
+  const connected = room.peers.every((p) => p.ws?.readyState === 1)
+  if (m.revision !== undefined && m.revision !== media.revision) return
+  if (m.action === 'ready' && !media.playing && typeof m.value === 'boolean') {
+    if (!connected) return
+    media.ready[me.id] = m.value
+    if (media.ready.every(Boolean)) {
+      media.now = now + 5000
+      media.playing = true
+      media.started = true
+      media.revision++
+    }
+  } else if (m.action === 'pause' && media.playing) {
+    pauseNetflix(media, now)
+    media.revision++
+  } else if (m.action === 'control') {
+    // Both viewers must have agreed to start. A report from a delayed
+    // player must never undo a newer room command or cancel the countdown.
+    if (!connected || !media.started || now < media.now || m.revision !== media.revision ||
+        typeof m.playing !== 'boolean' || !Number.isFinite(m.at) || m.at < 0 || m.at >= 86400) return
+    media.now = now
+    media.at = m.at
+    media.playing = m.playing
+    media.ready = [false, false]
+    media.revision++
+  } else if (
+    m.action === 'seek' &&
+    !media.playing &&
+    Number.isSafeInteger(m.at) &&
+    m.at >= 0 &&
+    m.at < 86400
+  ) {
+    pauseNetflix(media, now)
+    media.at = m.at
+    media.revision++
+  } else return
+  broadcast(room, { type: 'netflix-state', media })
+}
+
 export function connect(ws, resolveVideos = discover) {
   let room,
     me,
@@ -86,6 +137,11 @@ export function connect(ws, resolveVideos = discover) {
         me = { token: token(), id: room.peers.length, ws }
         room.peers.push(me)
       }
+      me.netflix = m.netflix === true
+      if (room.media?.mode === 'netflix' && !me.netflix) {
+        room.media = null
+        broadcast(room, { type: 'media', media: null })
+      }
       send(ws, {
         type: 'ready',
         code: room.code,
@@ -101,6 +157,7 @@ export function connect(ws, resolveVideos = discover) {
         type: 'presence',
         online: room.peers.filter((p) => p.ws).length,
         paired: room.peers.length === 2,
+        netflix: room.peers.every((p) => p.netflix),
       })
       return
     }
@@ -138,6 +195,28 @@ export function connect(ws, resolveVideos = discover) {
       if (room.chat.length > 100) room.chat.shift()
       broadcast(room, entry)
     }
+    if (m.type === 'share' && m.mode === 'netflix') {
+      if (room.media || !room.peers.every((p) => p.netflix && p.ws?.readyState === 1)) return
+      if (
+        typeof m.url !== 'string' ||
+        !/^https:\/\/www\.netflix\.com\/(?:title|watch)\/[1-9]\d{0,11}$/.test(m.url)
+      )
+        return
+      room.media = {
+        mode: 'netflix',
+        owner: me.id,
+        session: token(),
+        url: m.url,
+        title: typeof m.title === 'string' ? m.title.trim().slice(0, 60) : '',
+        revision: 0,
+        started: false,
+        at: 0,
+        playing: false,
+        now,
+        ready: [false, false],
+      }
+      return broadcast(room, { type: 'media', media: room.media })
+    }
     if (m.type === 'share' && !room.media) {
       if (m.mode === 'url') {
         if (typeof m.url !== 'string' || m.url.length > 8192) return
@@ -167,6 +246,8 @@ export function connect(ws, resolveVideos = discover) {
     if (m.type === 'stop') {
       room.media = null
       broadcast(room, { type: 'media', media: null })
+    } else if (m.type === 'netflix' && media.mode === 'netflix') {
+      updateNetflix(room, me, m, now)
     } else if (
       m.type === 'sync' &&
       media.mode === 'url' &&
@@ -183,12 +264,22 @@ export function connect(ws, resolveVideos = discover) {
   ws.on('close', () => {
     if (!me || me.ws !== ws || rooms.get(room.code) !== room) return
     me.ws = null
+    const media = room.media
+    if (media?.mode === 'netflix' && (!media.playing || media.now > Date.now())) {
+      pauseNetflix(media, Date.now())
+      media.started = false
+      media.revision++
+      broadcast(room, { type: 'netflix-state', media })
+    }
     broadcast(room, {
       type: 'presence',
       online: room.peers.filter((p) => p.ws).length,
       paired: room.peers.length === 2,
     })
-    me.timer = setTimeout(() => end(room), 120000)
+    // Phones can suspend Vave while Netflix is in the foreground. Reserve
+    // the room for a movie, while keeping the usual timeout for other modes.
+    const watching = media?.mode === 'netflix' && media.playing
+    me.timer = setTimeout(() => end(room), watching ? 3 * 60 * 60 * 1000 : 120000)
     me.timer.unref()
   })
 }

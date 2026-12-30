@@ -29,10 +29,16 @@ function wait(socket, type) {
       clear()
       reject(error)
     }
-    function closed() { fail(new Error('Disconnected waiting for ' + type)) }
+    function closed() {
+      fail(new Error('Disconnected waiting for ' + type))
+    }
     function receive(raw) {
       let msg
-      try { msg = JSON.parse(raw) } catch (error) { return fail(error) }
+      try {
+        msg = JSON.parse(raw)
+      } catch (error) {
+        return fail(error)
+      }
       if (msg.type === 'error') return fail(new Error(msg.message))
       if (msg.type !== type) return
       clear()
@@ -49,8 +55,12 @@ try {
   assert.equal(response.status, 200)
   assert.match(await response.text(), /<title>Vave/i)
   console.log('PASS Vave homepage', origin)
-  for (const path of ['/site-video.js', '/video-data.js', '/hls.js']) {
-    const asset = await fetch(origin + path, { method: 'HEAD', signal: AbortSignal.timeout(8000), redirect: 'error' })
+  for (const path of ['/site-video.js', '/video-data.js', '/hls.js', '/netflix.js', '/party-controls.js']) {
+    const asset = await fetch(origin + path, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    })
     assert.equal(asset.status, 200, path)
     assert.match(asset.headers.get('content-type') || '', /javascript/)
   }
@@ -59,11 +69,11 @@ try {
   send(a, 'ping', { time: Date.now() })
   await wait(a, 'pong')
   console.log('PASS WebSocket ping', endpoint)
-  send(a, 'create')
+  send(a, 'create', { netflix: true })
   const { code } = await wait(a, 'ready')
   assert.match(code, /^[A-Z2-9]{6}$/)
   const b = await open()
-  send(b, 'join', { code })
+  send(b, 'join', { code, netflix: true })
   const joined = await wait(b, 'ready')
   assert.equal(joined.code, code)
   assert.equal(joined.paired, true)
@@ -72,7 +82,10 @@ try {
   send(a, 'find-video', { url: '', id: 1 })
   assert.deepEqual((await wait(a, 'video-sources')).sources, [])
   console.log('PASS website discovery protocol')
-  for (const [from, to] of [[a, b], [b, a]]) {
+  for (const [from, to] of [
+    [a, b],
+    [b, a],
+  ]) {
     const key = randomUUID()
     send(from, 'chat', { key, text: 'Vave test' })
     assert.equal((await wait(to, 'chat')).key, key)
@@ -84,6 +97,17 @@ try {
   assert.equal((await wait(b, 'sync')).media.at, 5)
   send(a, 'stop', { session: media.session })
   assert.equal((await wait(b, 'media')).media, null)
+  send(a, 'share', { mode: 'netflix', url: 'https://www.netflix.com/watch/12345678' })
+  const party = (await wait(b, 'media')).media
+  assert.equal(party.mode, 'netflix')
+  const ready = { session: party.session, action: 'ready', value: true }
+  send(a, 'netflix', ready)
+  assert.deepEqual((await wait(b, 'netflix-state')).media.ready, [true, false])
+  send(b, 'netflix', ready)
+  assert.equal((await wait(a, 'netflix-state')).media.playing, true)
+  send(a, 'stop', { session: party.session })
+  assert.equal((await wait(b, 'media')).media, null)
+  console.log('PASS Netflix invitation and shared countdown')
   send(a, 'share', { mode: 'live' })
   const live = await wait(b, 'media')
   send(b, 'signal', { session: live.media.session, data: { ready: true } })

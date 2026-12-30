@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Vave Watch Controls",
+  "version": "0.2",
+  "description": "Sync play, pause and seek between Vave and the Netflix tab you select.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://13.234.144.150/*"],
+  "action": { "default_title": "Link or unlink this Netflix player to Vave" },
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://13.234.144.150/*"], "js": ["clock.js"] }
+  ]
+}

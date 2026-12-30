@@ -103,3 +103,114 @@ test('only the paired requester sees discovery results and lookups are throttled
   assert.equal(rooms.get(code).media, null)
   a.send('leave')
 })
+
+function netflixPair() {
+  const a = client(),
+    b = client()
+  a.send('create', { netflix: true })
+  const { code } = a.last('ready')
+  b.send('join', { code, netflix: true })
+  const url = 'https://www.netflix.com/watch/12345678'
+  return { a, b, room: rooms.get(code), url }
+}
+test('Netflix needs two capable clients and canonical URLs only', () => {
+  const { a, b, room, url } = netflixPair()
+  for (const invalid of [
+    url + '?token=x',
+    url + '#foo',
+    'https://netflix.com.example/watch/123',
+    'https://www.netflix.com/title/no',
+    'javascript:void(0)',
+    null,
+    [url],
+  ]) {
+    a.send('share', { mode: 'netflix', url: invalid })
+    assert.equal(room.media, null)
+  }
+  assert.equal(b.last('presence').netflix, true)
+  a.send('leave')
+  const legacy = pair()
+  legacy.a.send('share', { mode: 'netflix', url })
+  assert.equal(legacy.b.last('presence').netflix, false)
+  assert.equal(rooms.get(legacy.code).media, null)
+  legacy.b.send('leave')
+})
+test('Netflix countdown is server-timed, pause and time changes reset readiness', () => {
+  const { a, b, room, url } = netflixPair()
+  a.send('share', { mode: 'netflix', url })
+  const { session } = room.media
+  const ready = { session, action: 'ready', value: true }
+  a.send('netflix', ready)
+  a.send('netflix', ready)
+  assert.deepEqual(room.media.ready, [true, false])
+  b.send('netflix', { ...ready, session: 'wrong' })
+  b.send('netflix', { session, action: 'seek', at: -5 })
+  assert.equal(room.media.playing, false)
+  assert.equal(room.media.at, 0)
+  b.send('netflix', { session, action: 'seek', at: 75 })
+  assert.deepEqual(room.media.ready, [false, false])
+  b.send('netflix', ready)
+  const start = Date.now()
+  a.send('netflix', ready)
+  assert.ok(room.media.playing && room.media.now >= start + 5000)
+  assert.deepEqual(a.last('netflix-state'), b.last('netflix-state'))
+  b.send('netflix', { session, action: 'seek', at: 90 })
+  a.send('sync', { session, at: 200, playing: false })
+  assert.equal(room.media.at, 75)
+  room.media.now = Date.now() - 3000
+  b.send('netflix', { session, action: 'pause' })
+  assert.ok(room.media.at >= 78 && room.media.at < 79)
+  assert.deepEqual(room.media.ready, [false, false])
+  a.send('stop', { session })
+  assert.equal(room.media, null)
+  b.send('leave')
+})
+test('Netflix cancels a countdown on disconnect and restores the room on resume', () => {
+  const { a, b, room, url } = netflixPair()
+  b.send('share', { mode: 'netflix', url })
+  const ready = { session: room.media.session, action: 'ready', value: true }
+  a.send('netflix', ready)
+  b.send('netflix', ready)
+  assert.equal(room.media.playing, true)
+  b.close()
+  assert.equal(room.media.playing, false)
+  assert.deepEqual(room.media.ready, [false, false])
+  const resumed = client()
+  resumed.send('resume', { ...b.last('ready'), netflix: true })
+  assert.deepEqual(resumed.last('ready').media, room.media)
+  a.send('leave')
+})
+test('Netflix controls require a completed countdown, a matching revision and an active pair', () => {
+  const { a, b, room, url } = netflixPair()
+  a.send('share', { mode: 'netflix', url })
+  const { session } = room.media
+  const change = { session, action: 'control', playing: false, at: 42.75, revision: 0 }
+  b.send('netflix', change)
+  assert.equal(room.media.at, 0)
+  const ready = { session, action: 'ready', value: true }
+  a.send('netflix', ready)
+  b.send('netflix', ready)
+  change.revision = room.media.revision
+  b.send('netflix', change)
+  assert.equal(room.media.playing, true)
+  room.media.now = Date.now() - 2000
+  for (const invalid of [{at:-5}, {at:86400}, {at:'5'}, {playing:1}, {revision:null}, {session:'old'}])
+    a.send('netflix', {...change, ...invalid})
+  assert.equal(room.media.at, 0)
+  b.send('netflix', change)
+  assert.equal(room.media.playing, false)
+  assert.equal(room.media.at, change.at)
+  assert.deepEqual(a.last('netflix-state'), b.last('netflix-state'))
+  const rev = room.media.revision
+  a.send('netflix', {...change, playing:true, at:5})
+  assert.equal(room.media.revision, rev)
+  a.send('netflix', {...change, playing:true, revision:rev})
+  assert.equal(room.media.playing, true)
+  assert.equal(room.media.revision, rev+1)
+  b.send('netflix', {session, action:'pause', revision:rev})
+  assert.equal(room.media.playing, true)
+  b.close()
+  a.send('netflix', {...change, revision:room.media.revision})
+  assert.equal(room.media.playing, true)
+  a.send('leave')
+})

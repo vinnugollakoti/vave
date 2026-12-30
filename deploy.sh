@@ -66,9 +66,17 @@ esac
 echo "Checking the existing installation…"
 sudo nginx -t
 sudo systemctl is-active --quiet nginx
-docker_cmd container inspect "$name" >/dev/null
+docker_cmd info >/dev/null
 image="$name:$(git rev-parse --short HEAD)"
 docker_cmd build -t "$image" .
+if ! docker_cmd container inspect "$name" >/dev/null 2>&1; then
+  echo "Starting the first Vave container…"
+  docker_cmd run -d --name "$name" --restart unless-stopped \
+    -p 127.0.0.1:3000:3000 -e NODE_ENV=production "$image"
+  check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js
+  echo "Vave is running. Open https://13.234.144.150/"
+  exit 0
+fi
 
 backup="$name-backup-$stamp"
 envfile=$(mktemp)
@@ -94,7 +102,7 @@ docker_cmd update --restart=no "$backup"
 docker_cmd stop "$backup"
 docker_cmd run -d --name "$name" --restart unless-stopped \
   -p 127.0.0.1:3000:3000 --env-file "$envfile" -e NODE_ENV=production "$image"
-check_server / /app.js /site-video.js /video-data.js /hls.js
+check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js
 printf '%s\n' "$backup" > "$saved"
 switched=false
 echo "Vave is running. Open https://13.234.144.150/"
