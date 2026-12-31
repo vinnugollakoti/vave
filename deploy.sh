@@ -8,6 +8,38 @@ stamp=$(date -u +%Y%m%d-%H%M%S)
 saved="$HOME/.vave-previous"
 docker_cmd() { sudo docker "$@"; }
 
+# Swap exists for this build only. Never change existing swap or /etc/fstab.
+build_image() (
+  set -euo pipefail
+  local swapfile='' active=false available
+  cleanup_swap() {
+    if [[ -z "$swapfile" ]]; then return; fi
+    if [[ "$active" == true ]] && ! sudo swapoff "$swapfile"; then
+      echo "Temporary swap still active at $swapfile. See README for cleanup." >&2
+      return
+    fi
+    sudo rm -- "$swapfile"
+  }
+  trap cleanup_swap EXIT
+  if [[ "$1" == low-memory ]]; then
+    free -h
+    if (( $(awk '/^SwapFree:/ {print $2}' /proc/meminfo) < 1048576 )); then
+      available=$(df -Pk /var | awk 'END {print $4}')
+      if (( available < 2097152 )); then
+        echo "Need 2 GiB free on /var for temporary swap and build space." >&2
+        exit 1
+      fi
+      echo "Adding 1 GiB temporary swap for the Docker build…"
+      swapfile=$(sudo mktemp /var/vave-build-swap.XXXXXXXX)
+      sudo dd if=/dev/zero of="$swapfile" bs=1M count=1024 status=none
+      sudo mkswap "$swapfile"
+      sudo swapon "$swapfile"
+      active=true
+    fi
+  fi
+  docker_cmd build -t "$image" .
+)
+
 # Docker may accept TCP connections before Node is ready, then reset them.
 # Retry every failed probe, including curl exit 56, for both startup and rollback.
 check_server() {
@@ -59,8 +91,8 @@ case ${1:-deploy} in
     rm -f "$saved"
     exit 0
     ;;
-  deploy) ;;
-  *) echo "Expected deploy or rollback." >&2; exit 1 ;;
+  deploy|low-memory) ;;
+  *) echo "Expected deploy, low-memory or rollback." >&2; exit 1 ;;
 esac
 
 echo "Checking the existing installation…"
@@ -68,7 +100,7 @@ sudo nginx -t
 sudo systemctl is-active --quiet nginx
 docker_cmd info >/dev/null
 image="$name:$(git rev-parse --short HEAD)"
-docker_cmd build -t "$image" .
+build_image "${1:-deploy}"
 if ! docker_cmd container inspect "$name" >/dev/null 2>&1; then
   echo "Starting the first Vave container…"
   docker_cmd run -d --name "$name" --restart unless-stopped \
