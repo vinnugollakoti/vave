@@ -18,12 +18,17 @@ function createCode() {
 function iceServers() {
   const servers = [{ urls: 'stun:stun.l.google.com:19302' }]
   if (process.env.TURN_SECRET && process.env.TURN_URL) {
-    const username = Math.ceil(Date.now() / 1000 + 86400) + ':' + token()
-    servers.push({
-      urls: process.env.TURN_URL.split(','),
-      username,
-      credential: createHmac('sha1', process.env.TURN_SECRET).update(username).digest('base64'),
-    })
+    const urls = process.env.TURN_URL.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (urls.length) {
+      const username = Math.ceil(Date.now() / 1000 + 86400) + ':' + token()
+      servers.push({
+        urls,
+        username,
+        credential: createHmac('sha1', process.env.TURN_SECRET).update(username).digest('base64'),
+      })
+    }
   }
   return servers
 }
@@ -146,6 +151,7 @@ export function connect(ws, resolveVideos = discover) {
             if (!me) return error('This session expired. Create a new room.')
           }
           delete me.transfer
+          me.voice = false
           clearTimeout(me.timer)
           const previous = me.ws
           me.ws = ws
@@ -193,9 +199,14 @@ export function connect(ws, resolveVideos = discover) {
       me.voice = m.active
       return broadcast(room, { type: 'voice-presence', peers: room.peers.map((p) => !!p.voice) })
     }
-    if (m.type === 'voice-signal' && m.data && typeof m.data === 'object') {
-      if (me.voice && other.voice && other.ws?.readyState === 1)
-        send(other.ws, { type: 'voice-signal', data: m.data })
+    if (m.type === 'voice-signal' && m.data && typeof m.data === 'object' && !Array.isArray(m.data)) {
+      const allowed = new Set(['ready', 'offer', 'answer', 'candidate', 'gen'])
+      const clean = {}
+      for (const [k, v] of Object.entries(m.data)) {
+        if (allowed.has(k)) clean[k] = v
+      }
+      if (Object.keys(clean).length && me.voice && other.voice && other.ws?.readyState === 1)
+        send(other.ws, { type: 'voice-signal', data: clean })
       return
     }
     if (m.type === 'prepare-browser' && Number.isSafeInteger(m.id)) {
