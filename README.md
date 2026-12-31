@@ -4,22 +4,11 @@ Vave connects exactly two people with a six-character code. The PWA and Android 
 
 ## Deploy the backend and PWA to AWS
 
-**One update deploys the backend and PWA together.** Netflix parties also require the new PWA or Android APK 0.11 on both devices. Run each line separately. Stop if a command fails. Updating disconnects active rooms and clears their chat.
+**Recover from Docker exit 137 on the existing server.** Run step 1 on the Mac, then step 2 on Ubuntu. Copy one line at a time. Stop on errors. The old container stays up during the build. A successful switch closes active rooms and clears chat.
 
-### New Ubuntu instance
+### 1. Mac · Publish the fix
 
-1. In the original AWS region, open **EC2 → Elastic IPs**. Select **13.234.144.150 → Actions → Associate Elastic IP address → Instance**. Choose the new instance and its primary private IP. Confirm the association. If already attached to the new instance, skip this step. Check the instance ID before moving an address serving another machine. [AWS Elastic IP guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html)
-2. Use a public subnet with a route to an internet gateway. Allow inbound TCP **80** and **443** from anywhere over IPv4. For direct SSH, restrict TCP **22** to your IP. Keep port **3000** private. Leave instance metadata enabled. Connect using the new instance’s key or the AWS console. If SSH warns about a changed host key, verify the new fingerprint in the EC2 system log before updating the saved key.
-3. Publish the local project in step 1 below first. The new instance needs the version containing `setup-aws.sh`. Then follow **step 2A** once. Use **2B** for future updates.
-
-### 1. Mac · Publish the update once
-
-Skip this section if this update is already on GitHub’s `main` branch. If you use your usual GitHub workflow, merge the update into `main` and go to step 2.
-
-<details>
-<summary>Show individual Mac commands to publish the update</summary>
-
-Open Terminal on your Mac.
+Skip this section when GitHub’s `main` branch already contains the updated Dockerfile and deployment script. If you use a pull request, merge these changes into `main` before continuing.
 
 ```bash
 cd ~/Documents/projects/vave
@@ -29,89 +18,100 @@ cd ~/Documents/projects/vave
 git status --short --branch
 ```
 
-Check that you’re on `main` and only the intended changes are staged.
+Check that you are on `main` and only the intended files are staged.
 
 ```bash
-git add -- README.md deploy.sh server.js public media-discovery.js media-discovery.test.js package.json package-lock.json smoke.js check-live.js setup-aws.sh
+git add -- Dockerfile deploy.sh README.md
 ```
 
 ```bash
-git commit -m "Expand PWA video playback and website discovery"
+git commit -m "Reduce memory use during Vave deployment"
 ```
 
 ```bash
 git push origin main
 ```
 
-</details>
+### 2. Existing Ubuntu server · Deploy the backend and PWA
 
-### 2A. Fresh Ubuntu server · Run once
-
-Use a dedicated Ubuntu instance with a sudo-enabled user. Run one command at a time as `ubuntu`.
+Connect as `ubuntu` to **13.234.144.150**. Keep the same terminal open for these commands. Skip fresh installation and certificate setup on this server.
 
 ```bash
-sudo apt-get update
+cd /home/ubuntu/vave
 ```
-
-```bash
-sudo apt-get install -y git curl
-```
-
-```bash
-git clone https://github.com/vinnugollakoti/vave.git ~/vave
-```
-
-```bash
-cd ~/vave
-```
-
-```bash
-bash setup-aws.sh
-```
-
-If you already cloned the repository, skip the clone, enter the folder and pull the latest main branch before running setup. Answer Certbot’s prompts. Setup checks the Elastic IP, installs Docker, Nginx and Certbot, requests a new certificate and starts the backend and PWA together. Keep port 80 open for renewals. New installs use an isolated Python environment and a systemd timer that checks renewal twice daily. Existing Certbot snaps keep their scheduler. The renewal hook reloads Nginx. If an older installation stopped during a core24 download, update this repository and rerun setup on the same machine. [Let’s Encrypt IP certificate guide](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
-
-**Check renewal on Ubuntu.**
-
-```bash
-sudo /opt/vave-certbot/bin/certbot renew --dry-run
-```
-
-If you already had the Certbot snap, substitute `/snap/bin/certbot` in the renewal check.
-
-Open [Vave](https://13.234.144.150/) from your phone. Test joining a room and exchanging messages. Run the optional Mac check below for WebSocket and API verification. You can skip step 2B today.
-
-The previous machine’s rooms and chat were in memory. If you used a TURN relay, restore its configuration separately for live sharing across restrictive networks. A fresh install starts without relay credentials. Keep secrets out of GitHub.
-
-### 2B. Existing Ubuntu server · Update Vave
-
-Connect to your Ubuntu instance at **13.234.144.150**. Run these four lines in the same session.
-
-**Open the project folder.**
-
-```bash
-cd ~/vave
-```
-
-**Select the main branch.**
 
 ```bash
 git switch main
 ```
 
-**Download the latest changes.**
-
 ```bash
 git pull --ff-only origin main
 ```
 
-**Deploy the backend and PWA.**
+Check memory and available disk space. Leave at least 2 GiB free on the filesystem containing `/var` when adding swap.
 
 ```bash
-bash deploy.sh
+free -h
 ```
 
-Allow about 30 seconds for the startup checks. Wait for **Vave is running**. Close all Vave tabs and installed app windows, then reopen [Vave](https://13.234.144.150/). Create a room and join from a second device to check playback and chat.
+```bash
+df -h /var
+```
+
+Exit 137 means the process received SIGKILL. Look for a kernel message mentioning a killed npm or Node process at build time. An empty result leaves the cause unconfirmed.
+
+```bash
+sudo journalctl -k -b --no-pager --grep='[Oo]ut of memory|[Kk]illed process|oom-kill' -n 15
+```
+
+Run the low-memory update. If less than 1 GiB of swap is free, this creates 1 GiB of temporary swap under `/var` and attempts to remove it immediately after the build. It leaves existing swap and boot configuration unchanged.
+
+```bash
+bash deploy.sh low-memory
+```
+
+Wait for **Vave is running**. Verify that the container is up and both HTTPS requests return 200.
+
+```bash
+sudo docker ps --filter name=vave-backend
+```
+
+```bash
+curl -fsSI https://13.234.144.150/
+```
+
+```bash
+curl -fsSI https://13.234.144.150/dash.js
+```
+
+Close all Vave windows and reopen [Vave](https://13.234.144.150/). Create a room and join from a second device.
+
+<details>
+<summary>If the build still fails or temporary swap stays active</summary>
+
+If the script reports a swap cleanup failure, check active swap files.
+
+```bash
+sudo swapon --show
+```
+
+Only for the exact temporary file reported by this run, paste its full path at the prompt. Wait until memory is available before disabling swap.
+
+```bash
+read -r -p "Temporary swap path: " swapfile
+```
+
+```bash
+[[ "$swapfile" =~ ^/var/vave-build-swap\.[[:alnum:]]{8}$ ]] && sudo swapoff "$swapfile" && sudo rm -- "$swapfile"
+```
+
+If repeated builds still show out-of-memory kills, use an instance with more RAM or build the image on a larger machine. If the kernel logs show no memory kill, inspect the Docker service logs before retrying.
+
+```bash
+sudo journalctl -u docker -n 50 --no-pager
+```
+
+</details>
 
 <details>
 <summary>Optional · Check the live app from your Mac</summary>
@@ -173,6 +173,55 @@ bash deploy.sh rollback
 
 </details>
 
+<details>
+<summary>New instance only · Fresh Ubuntu installation</summary>
+
+### New Ubuntu instance
+
+1. In the original AWS region, open **EC2 → Elastic IPs**. Select **13.234.144.150 → Actions → Associate Elastic IP address → Instance**. Choose the new instance and its primary private IP. Confirm the association. If already attached to the new instance, skip this step. Check the instance ID before moving an address serving another machine. [AWS Elastic IP guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html)
+2. Use a public subnet with a route to an internet gateway. Allow inbound TCP **80** and **443** from anywhere over IPv4. For direct SSH, restrict TCP **22** to your IP. Keep port **3000** private. Leave instance metadata enabled. Connect using the new instance’s key or the AWS console. If SSH warns about a changed host key, verify the new fingerprint in the EC2 system log before updating the saved key.
+3. Publish the local project in step 1 above first. The new instance needs the version containing `setup-aws.sh`. Then follow the fresh server instructions below once. Use **2** for future updates.
+
+### Fresh Ubuntu server · Run once
+
+Use a dedicated Ubuntu instance with a sudo-enabled user. Run one command at a time as `ubuntu`.
+
+```bash
+sudo apt-get update
+```
+
+```bash
+sudo apt-get install -y git curl
+```
+
+```bash
+git clone https://github.com/vinnugollakoti/vave.git ~/vave
+```
+
+```bash
+cd ~/vave
+```
+
+```bash
+bash setup-aws.sh
+```
+
+If you already cloned the repository, skip the clone, enter the folder and pull the latest main branch before running setup. Answer Certbot’s prompts. Setup checks the Elastic IP, installs Docker, Nginx and Certbot, requests a new certificate and starts the backend and PWA together. Keep port 80 open for renewals. New installs use an isolated Python environment and a systemd timer that checks renewal twice daily. Existing Certbot snaps keep their scheduler. The renewal hook reloads Nginx. If an older installation stopped during a core24 download, update this repository and rerun setup on the same machine. [Let’s Encrypt IP certificate guide](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
+
+**Check renewal on Ubuntu.**
+
+```bash
+sudo /opt/vave-certbot/bin/certbot renew --dry-run
+```
+
+If you already had the Certbot snap, substitute `/snap/bin/certbot` in the renewal check.
+
+Open [Vave](https://13.234.144.150/) from your phone. Test joining a room and exchanging messages. Run the optional Mac check above for WebSocket and API verification. You can skip step 2 today.
+
+The previous machine’s rooms and chat were in memory. If you used a TURN relay, restore its configuration separately for live sharing across restrictive networks. A fresh install starts without relay credentials. Keep secrets out of GitHub.
+
+</details>
+
 ## Run a room
 
 Use Node 22 or 24. From the project directory, run the following commands. The workspace already has dependencies installed.
@@ -222,7 +271,7 @@ Deploy the backend and web files together using [the AWS guide](#deploy-the-back
 
 **Why the thumbnail can work while playback fails** — a poster is a separate image. The site can prevent framing, restrict the stream to its own player or require a signed-in session. Vave can read published video tags, metadata and common JSON player settings. The public lookup reads up to 512 KiB from each requested HTTPS page, follows up to three validated redirects and returns at most six sources. It sends no login cookies, runs no page scripts and does not proxy media. Private network destinations and nonstandard ports are excluded from server lookups.
 
-**Website playback update**. Publish the changes in step 1, then run step 2B on the existing EC2 instance. The new players come from the Vave server, so deploy the PWA and backend together. Close all Vave windows and reopen after updating.
+**Website playback update**. Publish the changes in step 1, then run step 2 on the existing EC2 instance. The new players come from the Vave server, so deploy the PWA and backend together. Close all Vave windows and reopen after updating.
 
 - The PWA loads DASH (.mpd) using dash.js and MPEG transport streams (.ts, .m2ts, .mts) and FLV using mpegts.js. The player is loaded only when needed. Video and audio codecs must be supported by the browser. The PWA also tries native playback for formats including MP4, WebM, MOV, MKV, AVI and 3GP.
 - Vave detects media types in response headers, lazy-loaded video tags and common JSON player settings. If a source fails, tap **Videos** to try another. If a web player requires its original tab, use **Open site** and **Share tab** with audio in a supported desktop browser. On a mobile browser without tab capture, try a direct public link or a supported local file.
