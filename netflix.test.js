@@ -45,7 +45,10 @@ test('PWA share target processes mobile share text locally and strips tracking i
   const { action, method } = manifest.share_target
   const self = { addEventListener: (name, fn) => (events[name] = fn) }
   runInNewContext(source + ';' + sw, { self, location: { origin }, importScripts() {}, URL, Response })
-  for (const [value, path] of [
+  for (const [value, path, target='netflix'] of [
+    ['Watch https://films.test/watch?id=31#fragment',encodeURIComponent('https://films.test/watch?id=31'),'website'],
+    ['https://someone:secret@films.test/watch', 'invalid'],
+    ['https://vave.test/', 'invalid'],
     ['Watch https://www.netflix.com/watch/1234?token=private', '/watch/1234'],
     ['https://www.netflix.com/title/4321#secret', '/title/4321'],
     ['https://www.netflix.com.evil.test/title/123', 'invalid'],
@@ -60,7 +63,7 @@ test('PWA share target processes mobile share text locally and strips tracking i
     })
     const result = await response
     assert.equal(result.status, 303)
-    assert.equal(result.headers.get('location'), origin + '/#netflix=' + path)
+    assert.equal(result.headers.get('location'), origin + '/#'+target+'=' + path)
   }
 })
 const { playerChange } = runInNewContext(

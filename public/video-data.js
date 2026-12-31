@@ -1,7 +1,7 @@
 // Read declarative metadata and player configuration without evaluating site code.
 // Limit matches to video fields so thumbnails, downloads and arbitrary links
 // in page state never become playable suggestions.
-export function readVideoData(text, add) {
+export function readVideoData(text, add, embed = () => {}) {
   let data
   try {
     data = JSON.parse(text)
@@ -12,7 +12,13 @@ export function readVideoData(text, add) {
   while (todo.length) {
     const entry = todo.pop()
     if (!entry || typeof entry !== 'object') continue
-    if (entry['@type'] === 'VideoObject') add(entry.contentUrl, entry.encodingFormat)
+    if (entry['@type'] === 'VideoObject' || entry['@type'] === 'MediaObject') {
+      add(entry.contentUrl, entry.encodingFormat)
+      if (typeof entry.embedUrl === 'string') embed(entry.embedUrl)
+    }
+    if (typeof entry.file === 'string' && /\.(mp4|webm|mpd|m3u8|mov|flv)(?:$|[?#])/i.test(entry.file))
+      add(entry.file, entry.type)
+    if (typeof entry.playbackUrl === 'string') add(entry.playbackUrl, entry.type)
     if (typeof entry.videoUrl === 'string') add(entry.videoUrl)
     if (typeof entry.hlsUrl === 'string') add(entry.hlsUrl, 'application/vnd.apple.mpegurl')
     if (typeof entry.dashUrl === 'string') add(entry.dashUrl, 'application/dash+xml')
@@ -47,4 +53,68 @@ export function mediaInfo(url, mime = '') {
   if (/^(?:video\/x-flv|video\/flv|flv)$/.test(type)) item.format = 'flv'
   if (type === 'hls') item.hls = true
   return item
+}
+
+// Some CDNs send generic content types on signed or extensionless URLs.
+// Limit inspection to a small prefix, and never guess based on a poster.
+export async function directMedia(url, mime, read) {
+  const type = mime.split(';')[0].trim().toLowerCase()
+  const item = mediaInfo(url, type)
+  if (/^video\//.test(type) || item.format || item.hls) return item
+  if (
+    type &&
+    !/^(?:(?:application|binary)\/octet-stream|text\/plain|(?:application|text)\/xml)$/.test(type)
+  )
+    return
+  let head = ''
+  while (head.length < 512) {
+    const { done, value } = await read()
+    if (done) break
+    head += String.fromCharCode(...value.subarray(0, 512 - head.length))
+  }
+  if (head.slice(4, 8) === 'ftyp' && /^(isom|iso\d|mp4[12]|avc1|M4V |qt  |3gp.)/.test(head.slice(8, 12)))
+    return item
+  if (head.startsWith('\x1a\x45\xdf\xa3') && /webm|matroska/.test(head)) return item
+  if (head.startsWith('FLV\x01') && head.charCodeAt(4) & 1) return mediaInfo(url, 'flv')
+  if (head[0] === 'G' && head[188] === 'G' && head[376] === 'G') return mediaInfo(url, 'mpegts')
+  head = head.replace(/^\xef\xbb\xbf/, '').trimStart()
+  if (/^#EXTM3U\s/.test(head) && /#EXT-X-/.test(head)) return mediaInfo(url, 'hls')
+  if (/^(?:<\?xml[^>]*>\s*)?<MPD[\s>]/.test(head)) return mediaInfo(url, 'dash')
+}
+
+// A player document is HTML, not a media file. Recognize public embed
+// players and real media separately from frames requiring metadata lookup.
+export function embeddedSource(raw, base) {
+  if (typeof raw !== 'string' || !raw.trim()) return
+  try {
+    const u = new URL(raw, base)
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return
+    if (/^(?:www\.|m\.)?youtube(?:-nocookie)?\.com$/i.test(u.hostname)) {
+      const id =
+        /^\/(?:embed|shorts|live)\/([\w-]{11})(?:\/|$)/.exec(u.pathname)?.[1] ||
+        (u.pathname === '/watch' && u.searchParams.get('v'))
+      if (id && /^[\w-]{11}$/.test(id)) return 'https://www.youtube.com/watch?v=' + id
+    }
+    if (u.hostname === 'youtu.be' && /^\/[\w-]{11}\/?$/.test(u.pathname)) return u.href
+    if (
+      /^(?:player\.|www\.)?vimeo\.com$/.test(u.hostname) &&
+      /^\/(?:video\/)?\d{1,13}\/?$/.test(u.pathname)
+    )
+      return u.href
+    if (/\.(?:mp4|webm|m3u8|mpd|flv|mov|ogv|m4v|m2ts|ts)$/i.test(u.pathname)) return u.href
+  } catch {}
+}
+
+// Parse only literal JSON in known player initializers. Never run script
+// bodies, load remote scripts or interpret expressions inside them.
+export function readPlayerSetup(text, add, embed) {
+  const value = text.trim().replace(/;\s*$/, '')
+  const prefix =
+    /^(?:jwplayer\([^()]{0,160}\)\.setup|(?:new\s+)?(?:videojs|Plyr)\(\s*['"][^'"]{1,160}['"]\s*,)\s*/.exec(
+      value,
+    )
+  if (!prefix || !value.endsWith(')')) return
+  let json = value.slice(prefix[0].length, -1).trim()
+  if (json.startsWith('(')) json = json.slice(1).trim()
+  readVideoData(json, add, embed)
 }

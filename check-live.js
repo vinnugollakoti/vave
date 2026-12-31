@@ -61,6 +61,9 @@ try {
     '/hls.js',
     '/dash.js',
     '/mpegts.js',
+    '/browser.js',
+    '/vimeo.js',
+    '/vimeo-sdk.js',
     '/netflix.js',
     '/party-controls.js',
   ]) {

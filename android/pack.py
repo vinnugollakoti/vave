@@ -11,7 +11,7 @@ def manifest():
          'configChanges':0x101001f,'windowSoftInputMode':0x101022b,'minSdkVersion':0x101020c,
          'versionCode':0x101021b,'versionName':0x101021c,'targetSdkVersion':0x1010270,
          'allowBackup':0x1010280,'hardwareAccelerated':0x10102d3,'usesCleartextTraffic':0x10104ec}
-    ids.update(launchMode=0x0101001d,mimeType=0x01010026,permission=0x01010006,value=0x01010024,icon=0x01010002,roundIcon=0x0101052c)
+    ids.update(scheme=0x01010027,host=0x01010028,launchMode=0x0101001d,mimeType=0x01010026,permission=0x01010006,value=0x01010024,icon=0x01010002,roundIcon=0x0101052c)
     return xml(ids,manifest_root)
 
 def manifest_root(tag):
@@ -19,8 +19,12 @@ def manifest_root(tag):
                  tag('category',{'name':'android.intent.category.LAUNCHER'}))
     share=tag('intent-filter',{'label':'Watch in Vave'},tag('action',{'name':'android.intent.action.SEND'})+
               tag('category',{'name':'android.intent.category.DEFAULT'})+tag('data',{'mimeType':'text/plain'}))
+    handoff=tag('intent-filter',{},tag('action',{'name':'android.intent.action.VIEW'})+
+                tag('category',{'name':'android.intent.category.DEFAULT'})+
+                tag('category',{'name':'android.intent.category.BROWSABLE'})+
+                tag('data',{'scheme':'vave','host':'browser'}))
     activity=tag('activity',{'name':'app.vave.Main','exported':(18,0xffffffff),
-        'launchMode':(16,2),'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher+share)
+        'launchMode':(16,2),'configChanges':(17,0x4a0),'windowSoftInputMode':(17,0x10)},launcher+share+handoff)
     service=tag('service',{'name':'app.vave.NetflixControls','exported':(18,0),
         'label':'Vave playback controls','permission':'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'},
         tag('intent-filter',{},tag('action',{'name':'android.service.notification.NotificationListenerService'}))+
@@ -28,7 +32,7 @@ def manifest_root(tag):
         tag('meta-data',{'name':'android.service.notification.disabled_filter_types','value':'conversations|alerting|ongoing|silent'}))
     app=tag('application',{'label':'Vave','icon':(1,ICON),'roundIcon':(1,ICON),'theme':(1,THEME),'allowBackup':(18,0),
         'hardwareAccelerated':(18,0xffffffff),'usesCleartextTraffic':(18,0)},activity+service)
-    root=tag('manifest',{'package':'app.vave','versionCode':(16,11),'versionName':'0.11'},
+    root=tag('manifest',{'package':'app.vave','versionCode':(16,12),'versionName':'0.12'},
         tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,36)})+
         tag('uses-permission',{'name':'android.permission.INTERNET'})+
         tag('uses-permission',{'name':'android.permission.ACCESS_NETWORK_STATE'})+app)
@@ -146,7 +150,7 @@ def assemble():
     call(Activity,'onNewIntent','V',[Intent],[10,11],0x6f)
     call(Activity,'setIntent','V',[Intent],[10,11])
     field(1,'shell')
-    call('Lapp/vave/NetflixControls;','receiveShare','V',[Activity,Web],[10,1],0x71)
+    call('Lapp/vave/BrowserTab;','receiveShare','V',[Activity,Web],[10,1],0x71)
     emit(0xe);finish(incoming,2)
 
     field(1,'shell')
@@ -177,12 +181,16 @@ def assemble():
     const(2,1)
     call(Str,'charAt','C',['I'],[11,2]);result(4,False)
     field(5,'page')
-    for command in 'UJTHYBFNMI':
+    for command in 'UJTHYBFNMIC':
         const(6,ord(command));jump(command,0x32+4*256+6*4096)
+    jump('end')
+    label('C')
+    field(6,'shell')
+    call('Lapp/vave/BrowserTab;','open','V',[Activity,Web,Str],[10,6,3],0x71)
     jump('end')
     label('I')
     field(6,'shell')
-    call('Lapp/vave/NetflixControls;','receiveShare','V',[Activity,Web],[10,6],0x71)
+    call('Lapp/vave/BrowserTab;','receiveShare','V',[Activity,Web],[10,6],0x71)
     jump('end')
     label('M')
     field(6,'shell')
@@ -341,5 +349,11 @@ if __name__=='__main__':
         apk.writestr('AndroidManifest.xml',manifest())
         apk.writestr('classes.dex',dex())
         apk.write(sys.argv[2],'classes2.dex')
+        for name, path in {
+            'vimeo-sdk.js':'@vimeo/player/dist/player.min.js',
+            'hls.js':'hls.js/dist/hls.min.js',
+            'dash.js':'dashjs/dist/modern/umd/dash.mediaplayer.min.js',
+            'mpegts.js':'mpegts.js/dist/mpegts.js',
+        }.items(): apk.write(Path('node_modules') / path,'assets/'+name)
         for asset in Path('public').iterdir():
             if asset.is_file():apk.write(asset,'assets/'+asset.name)

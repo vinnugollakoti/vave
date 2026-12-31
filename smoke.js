@@ -47,9 +47,9 @@ try {
     sockets.push(socket)
     socket.readyState = 1
     socket.send = (msg) => route.send(msg)
-    socket.close = () => {
+    socket.close = (code) => {
       socket.readyState = 3
-      route.close()
+      route.close(code ? { code } : undefined)
       socket.emit('close')
     }
     route.onMessage((msg) => socket.emit('message', msg))
@@ -64,10 +64,19 @@ try {
       return discover(url, {
         dns: async () => [{ address: '8.8.8.8' }],
         request: async () =>
-          Object.assign(Readable.from([Buffer.from('<video src="/stream-without-extension"></video>')]), {
-            statusCode: 200,
-            headers: { 'content-type': 'text/html' },
-          }),
+          Object.assign(
+            Readable.from([
+              Buffer.from(
+                url.includes('/dynamic')
+                  ? '<div id="js-player"></div>'
+                  : '<video src="/stream-without-extension"></video>',
+              ),
+            ]),
+            {
+              statusCode: 200,
+              headers: { 'content-type': 'text/html' },
+            },
+          ),
       })
     })
   })
@@ -82,6 +91,20 @@ try {
         headers['Access-Control-Allow-Origin'] = fixture
         url.pathname = '/sample.mp4'
       }
+      if (url.pathname === '/dynamic')
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: '<div id="js-player">Original player</div>',
+        })
+      if (url.pathname === '/invalid-source')
+        return route.fulfill({ contentType: 'text/html', headers, body: '<video src="/dynamic"></video>' })
+      if (url.pathname === '/embedded')
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: '<div data-vimeo-id="998877"></div>',
+        })
       if (url.pathname === '/dash-unknown')
         return route.fulfill({
           contentType: 'text/html',
@@ -297,7 +320,7 @@ try {
   await b.getByText('Your friend is ready').waitFor()
   await shot(b, 'netflix-room')
   await b.click('#partyAction')
-  await a.getByText(/Play in/).waitFor()
+  await a.getByText(/^Play in [0-9]/).waitFor()
   assert.equal(await a.evaluate(() => media.now), await b.evaluate(() => media.now))
   await chat(a, 'Ready for the movie', b)
   await b.waitForFunction(() => document.querySelector('#partyAction').textContent === 'Pause', null, {
@@ -389,6 +412,50 @@ try {
   await a.click('#share')
   await a.click('#confirm')
   await expectLive()
+  await openPage(fixture + '/invalid-source')
+  await a.click('#sourceList button')
+  await a.getByText(/That source is a web page/).waitFor()
+  assert.ok(await a.isVisible('#screen iframe'))
+  assert.equal(await a.evaluate(() => preview), null)
+  assert.equal(await a.innerText('#findVideo'), 'Find video')
+  await a.click('#back')
+  await openPage(fixture + '/dynamic')
+  await a.click('#findVideo')
+  assert.equal(await a.getByText('Try address as video instead').count(), 0)
+  await a.click('#confirm')
+  await a.getByText(/No separate video link/).waitFor()
+  assert.ok(await a.isVisible('#screen iframe'))
+  await a.click('#back')
+  console.log('PASS failed discovery keeps the original page open')
+  // The real SDK speaks postMessage to this test player, without a Vimeo account.
+  await ctx.route('https://player.vimeo.com/video/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<script>
+    window.onmessage=({data,source})=>{
+      const {method,value}=typeof data==='string'?JSON.parse(data):data
+      source.postMessage({method,value},'*')
+      if (method==='play') source.postMessage({event:'playing',data:{seconds:1}},'*')
+      if (method==='pause') source.postMessage({event:'pause',data:{}},'*')
+      if (method==='setCurrentTime') source.postMessage({event:'seeked',data:{seconds:value}},'*')
+    }
+    parent.postMessage({event:'ready'},'*')
+    </script>`,
+    }),
+  )
+  await openPage(fixture + '/embedded')
+  await a.click('#sourceList button')
+  await a.click('#share')
+  await b.waitForFunction(() => vimeo?.playing)
+  await a.evaluate(async () => {
+    await vimeo.player.pause()
+    await vimeo.player.setCurrentTime(14)
+  })
+  await b.waitForFunction(() => !vimeo.playing && vimeo.at === 14)
+  await chat(a, 'Vimeo with chat', b)
+  await b.click('#stop')
+  await a.waitForSelector('#chrome')
+  console.log('PASS embedded Vimeo discovery and simulated player playback, pause, seek and chat')
   await a.click('#chrome')
   await a.setInputFiles('#fileInput', 'public/sample.mp4')
   await a.click('#share')
@@ -679,7 +746,7 @@ try {
   assert.equal(initial.at, 0)
   await mobile.click('#partyAction')
   await web.click('#partyAction')
-  await mobile.getByText(/Play in/).waitFor()
+  await mobile.getByText(/^Play in [0-9]/).waitFor()
   await mobile.waitForFunction(
     () => media?.playing && media.now < Date.now() + offset,
     {},
@@ -745,7 +812,16 @@ try {
   await mobile.click('#endNetflix')
   await web.waitForSelector('#chrome')
   await mobile.click('#chrome')
+  assert.ok(await mobile.evaluate(() => commands.includes('Chttps://www.google.com/')))
+  await mobile.evaluate((url) => receiveBrowserLink(url), fixture + '/dynamic')
+  assert.equal(await mobile.innerText('#confirm'), 'Open page')
+  await mobile.click('#confirm')
+  assert.ok(await mobile.evaluate((url) => commands.includes('U' + url), fixture + '/dynamic'))
+  await mobile.click('#back')
+  await mobile.click('#chrome')
   assert.ok(await mobile.isDisabled('#share'))
+  assert.ok(await mobile.evaluate(() => commands.includes('Chttps://www.google.com/')))
+  await mobile.evaluate(() => chromeUnavailable())
   assert.ok(await mobile.evaluate(() => commands.includes('Uhttps://www.google.com/')))
   assert.ok(
     await mobile.evaluate(
@@ -757,6 +833,28 @@ try {
   await mobile.click('#adFilter')
   assert.ok(await mobile.evaluate(() => commands.includes('F0')))
   await mobile.click('#adFilter')
+  const playerHost = await ctx.newPage()
+  await playerHost.route(fixture + '/framed', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<iframe allowfullscreen src="https://cdn.example.test/embed/123" width="330" height="200"></iframe>',
+    }),
+  )
+  await playerHost.route('https://cdn.example.test/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'Embedded website player' }),
+  )
+  await playerHost.goto(fixture + '/framed')
+  const inspect = await mobile.evaluate(() => {
+    commands.length = 0
+    lastCheck = 0
+    return hostPoll()
+  })
+  const embedded = await playerHost.evaluate((script) => eval(script), inspect.slice(1))
+  await mobile.evaluate((value) => hostReply(value), embedded)
+  assert.equal(embedded.playerFrame, 'https://cdn.example.test/embed/123')
+  await mobile.click('#openPlayer')
+  assert.ok(await mobile.evaluate(() => commands.includes('Uhttps://cdn.example.test/embed/123') && !media))
+  await playerHost.close()
   await mobile.fill('#url', 'ocean waves')
   await mobile.press('#url', 'Enter')
   assert.ok(
@@ -811,6 +909,8 @@ try {
   await mobile.click('#stop')
   await web.waitForSelector('#chrome')
   await mobile.click('#chrome')
+  await mobile.evaluate(() => receiveBrowserLink('https://www.google.com/search?q=music'))
+  await mobile.click('#confirm')
   await inspectPreview()
   await mobile.click('#share')
   await mobile.evaluate(() => hostReply({ id: 'M7lc1UVf-VE', ready: false, playing: false, error: 150 }))
@@ -821,6 +921,7 @@ try {
   assert.ok(await web.isVisible('#chrome'))
   await mobile.click('#stop')
   await google.close()
+  await mobile.evaluate(() => chromeUnavailable())
   await mobile.evaluate(() =>
     hostReply({ kind: 'page', url: 'https://m.youtube.com/shorts/M7lc1UVf-VE', playing: true, at: 13 }),
   )
@@ -842,6 +943,56 @@ try {
   await web.waitForSelector('#create')
   await web.close()
   await mobile.close()
+  const webHost = await page(),
+    buddy = await page()
+  await webHost.evaluate(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Android' })
+    const query = window.matchMedia.bind(window)
+    window.matchMedia = (text) => (text === '(display-mode: standalone)' ? { matches: true } : query(text))
+  })
+  await webHost.click('#create')
+  await webHost.waitForSelector('#roomCode')
+  await buddy.fill('#code', await webHost.innerText('#roomCode'))
+  await buddy.click('#join button')
+  await buddy.waitForSelector('#chrome')
+  await chat(buddy, 'Before moving', webHost)
+  await ctx.route('https://www.google.com/', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'Search' }),
+  )
+  const launched = ctx.waitForEvent('page')
+  await webHost.click('#chrome')
+  const tab = await launched
+  await tab.waitForURL('https://www.google.com/')
+  assert.equal(await tab.evaluate(() => window.opener), null)
+  await tab.close()
+  await shot(webHost, 'browser-home')
+  const sharedPage = await ctx.newPage()
+  await sharedPage.goto('https://13.234.144.150/#website=' + encodeURIComponent(fixture + '/dynamic'))
+  await webHost.waitForSelector('#confirm')
+  assert.equal(await webHost.innerText('#confirm'), 'Open page')
+  assert.ok(await buddy.isHidden('#confirm'))
+  await webHost.click('#confirm')
+  await sharedPage.close()
+  await webHost.click('#useAndroid')
+  await webHost.waitForSelector('#androidBrowserLink')
+  const link = await webHost.getAttribute('#androidBrowserLink', 'href')
+  const uri = link.split('#Intent')[0].replace(/^intent:/, 'vave:')
+  const native = await ctx.newPage()
+  await native.goto(new URL('public/index.html', import.meta.url).href)
+  await native.evaluate((uri) => receiveAndroidRoom(uri), uri)
+  assert.equal(await native.innerText('#confirm'), 'Move room')
+  assert.ok(await buddy.isVisible('#chrome'))
+  await native.click('#confirm')
+  await native.waitForFunction((url) => commands.includes('U' + url), fixture + '/dynamic')
+  await webHost.waitForSelector('#create')
+  assert.ok(await buddy.isVisible('#chrome'))
+  await native.click('#back')
+  await native.getByText('Before moving', { exact: true }).waitFor()
+  await chat(native, 'Still here', buddy)
+  await native.click('#leave')
+  await native.click('#confirm')
+  await buddy.waitForSelector('#create')
+  console.log('PASS PWA to APK room transfer, explicit consent, private page and ongoing chat')
   assert.deepEqual(errors, [])
   console.log('PASS')
 } finally {

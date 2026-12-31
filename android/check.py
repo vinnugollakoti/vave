@@ -14,6 +14,11 @@ with ZipFile(apk_path) as apk:
     xml=apk.read('AndroidManifest.xml')
     dex=apk.read('classes.dex')
     adapter=apk.read('classes2.dex')
+    assert b'Lapp/vave/BrowserTab;' in adapter and b'Lapp/vave/BrowserTab;' in dex
+    assert b'com.android.chrome' in adapter
+    assert b'Play in Vave' in adapter and b'ACTION_BUTTON_BUNDLE' in adapter
+    for lib in ['vimeo-sdk','hls','dash','mpegts']:
+        assert apk.getinfo('assets/'+lib+'.js').file_size > 1000
     assert adapter.startswith(b'dex\n')
     assert unpack_from('<I',adapter,8)[0]==zlib.adler32(adapter[12:])
     assert adapter[12:32]==hashlib.sha1(adapter[32:]).digest()
@@ -53,12 +58,14 @@ while i<len(xml):
 assert not stack and 'activity' in elements and 'app.vave.Main' in pool
 assert attrs['uses-sdk']['targetSdkVersion']==36
 assert attrs['application']['usesCleartextTraffic']==0
-assert attrs['manifest']['versionCode']==11
-assert pool[attrs['manifest']['versionName']]=='0.11'
+assert attrs['manifest']['versionCode']==12
+assert pool[attrs['manifest']['versionName']]=='0.12'
 assert pool[attrs['service']['name']]=='app.vave.NetflixControls'
 assert pool[attrs['service']['permission']]=='android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'
 assert attrs['service']['exported']==0
 assert attrs['activity']['launchMode']==2
+assert pool[attrs['data']['scheme']]=='vave' and pool[attrs['data']['host']]=='browser'
+assert 'android.intent.category.BROWSABLE' in pool and b'receiveAndroidRoom' in adapter
 assert 'android.intent.action.SEND' in pool and 'text/plain' in pool
 assert b'onNewIntent' in dex and b'receiveShare' in adapter
 assert 'android.service.notification.default_filter_types' in pool

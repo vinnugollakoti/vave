@@ -1,6 +1,5 @@
 package app.vave;
 
-import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -17,35 +16,11 @@ import android.service.notification.NotificationListenerService;
 import android.webkit.WebView;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 // An enabled listener may access active media sessions. Vave has no
 // notification callbacks and never queries notification content.
 public final class NetflixControls extends NotificationListenerService {
     private static final String NETFLIX = "com.netflix.mediaclient";
-    private static final Pattern TITLE_LINK = Pattern.compile(
-        "(?i)(?:^|\\s)https://(?:(?:www|m)\\.)?netflix\\.com/" +
-        "(?:[a-z]{2}(?:-[a-z]{2})?/)?(watch|title)/([1-9][0-9]{0,11})/?(?=[?#\\s]|$)");
-
-    public static void receiveShare(Activity activity, WebView web) {
-        if (web == null || !"file:///android_asset/index.html".equals(web.getUrl())) return;
-        Intent intent = activity.getIntent();
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
-        activity.setIntent(new Intent());
-        try {
-            if (!"text/plain".equals(intent.getType())) return;
-            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-            if (text == null || text.length() > 8192) return;
-            Matcher match = TITLE_LINK.matcher(text);
-            String url = match.find() ? "https://www.netflix.com/" +
-                ("watch".equalsIgnoreCase(match.group(1)) ? "watch/" : "title/") + match.group(2) : "";
-            // The receiving user reviews the address before sending an invite.
-            web.evaluateJavascript("window.vaveNetflixShare(" + JSONObject.quote(url) + ")", null);
-        } catch (RuntimeException ignored) {
-            // Untrusted or malformed share extras must not interrupt the room.
-        }
-    }
 
     // Bind one WebView, party and local session. Never send metadata to JS.
     private static final class Link {

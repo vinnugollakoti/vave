@@ -18,6 +18,8 @@
     <script defer src="site-video.js"></script>
     <script defer src="netflix.js"></script>
     <script defer src="party-controls.js"></script>
+    <script defer src="browser.js"></script>
+    <script defer src="vimeo.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -243,15 +245,21 @@
           <div id="hint" role="status" hidden></div>
           <div id="siteTools" hidden>
             <div>
+              <button id="siteHome" aria-label="Browser home">Home</button>
               <button id="findVideo" class="accent">Find video</button>
+              <button id="useAndroid" hidden>Use APK</button>
               <a id="openSite" target="_blank" rel="noopener noreferrer">Open site ↗</a>
             </div>
             <div id="sourceList" aria-label="Video sources"></div>
           </div>
           <div id="startPage" hidden>
-            <i class="chrome"></i>
-            <h2>Find a video</h2>
-            <p>Paste a YouTube link, a video URL or a website above.</p>
+            <div id="webStart">
+              <i class="chrome" aria-hidden="true"></i>
+              <h2>Browse together</h2>
+              <button class="primary" id="browseWeb">Search the web <span aria-hidden="true">↗</span></button>
+              <button class="secondary" id="searchClips">Search videos</button>
+              <p id="browserTip"></p>
+            </div>
             <div id="results"></div>
           </div>
           <div id="screen"><video playsinline controls preload="metadata"></video></div>
@@ -261,8 +269,9 @@
               <svg style="transform: rotate(180deg)"><use href="#arrow" /></svg>
             </button>
             <button id="sample" hidden>Sample</button>
-            <input type="file" id="fileInput" accept="video/*" hidden />
+            <input type="file" id="fileInput" accept="video/*,.m2ts,.mts,.ts,.flv,.mkv" hidden />
             <button id="pickFile" hidden>Local file</button>
+            <button id="openPlayer" class="accent" hidden>Open player</button>
             <button id="capture" hidden>Share tab</button><button id="sound" hidden>Mute</button
             ><button id="play" hidden>Enable audio</button
             ><button class="accent" id="share" aria-label="Share video">

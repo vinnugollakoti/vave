@@ -194,23 +194,70 @@ test('Netflix controls require a completed countdown, a matching revision and an
   b.send('netflix', change)
   assert.equal(room.media.playing, true)
   room.media.now = Date.now() - 2000
-  for (const invalid of [{at:-5}, {at:86400}, {at:'5'}, {playing:1}, {revision:null}, {session:'old'}])
-    a.send('netflix', {...change, ...invalid})
+  for (const invalid of [
+    { at: -5 },
+    { at: 86400 },
+    { at: '5' },
+    { playing: 1 },
+    { revision: null },
+    { session: 'old' },
+  ])
+    a.send('netflix', { ...change, ...invalid })
   assert.equal(room.media.at, 0)
   b.send('netflix', change)
   assert.equal(room.media.playing, false)
   assert.equal(room.media.at, change.at)
   assert.deepEqual(a.last('netflix-state'), b.last('netflix-state'))
   const rev = room.media.revision
-  a.send('netflix', {...change, playing:true, at:5})
+  a.send('netflix', { ...change, playing: true, at: 5 })
   assert.equal(room.media.revision, rev)
-  a.send('netflix', {...change, playing:true, revision:rev})
+  a.send('netflix', { ...change, playing: true, revision: rev })
   assert.equal(room.media.playing, true)
-  assert.equal(room.media.revision, rev+1)
-  b.send('netflix', {session, action:'pause', revision:rev})
+  assert.equal(room.media.revision, rev + 1)
+  b.send('netflix', { session, action: 'pause', revision: rev })
   assert.equal(room.media.playing, true)
   b.close()
-  a.send('netflix', {...change, revision:room.media.revision})
+  a.send('netflix', { ...change, revision: room.media.revision })
   assert.equal(room.media.playing, true)
+  a.send('leave')
+})
+
+test('Android browser handoff moves one seat, rotates the token and keeps chat private', () => {
+  const { a, b, code } = pair()
+  a.send('chat', { text: 'Still here', key: 'test' })
+  const original = a.last('ready').token
+  a.send('prepare-browser', { id: 9 })
+  const { ticket } = a.last('browser-link')
+  assert.equal(b.last('browser-link'), undefined)
+  assert.notEqual(ticket, original)
+  const phone = client()
+  phone.send('browser-transfer', { code, ticket: 'wrong' })
+  assert.ok(phone.last('error'))
+  assert.equal(phone.last('ready'), undefined)
+  phone.send('browser-transfer', { code, ticket })
+  assert.equal(phone.last('ready').id, 0)
+  assert.notEqual(phone.last('ready').token, original)
+  assert.equal(phone.last('ready').chat[0].text, 'Still here')
+  const replay = client()
+  replay.send('browser-transfer', { code, ticket })
+  replay.send('resume', { code, token: original })
+  assert.equal(replay.last('ready'), undefined)
+  assert.equal(rooms.get(code).peers.length, 2)
+  phone.send('leave')
+})
+
+test('expired browser transfers and transfers during playback fail closed', () => {
+  const { a, b, code } = pair()
+  a.send('prepare-browser', { id: 1 })
+  const first = a.last('browser-link').ticket
+  const next = client()
+  rooms.get(code).peers[0].transfer.expires = Date.now() - 10
+  next.send('browser-transfer', { code, ticket: first })
+  a.send('prepare-browser', { id: 2 })
+  const second = a.last('browser-link').ticket
+  b.send('share', { mode: 'live' })
+  next.send('browser-transfer', { code, ticket: second })
+  assert.equal(next.last('ready'), undefined)
+  assert.ok(rooms.get(code).media)
   a.send('leave')
 })

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compile just the MediaSession adapter. Keep SDK tools out of the APK and git.
+# Compile the MediaSession and Custom Tabs adapters. Keep SDK tools out of the APK and git.
 set -eu
 stage=$1
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/vave-android"
@@ -21,6 +21,6 @@ if ! verified "$cache/r8.jar" "$compiler"; then
   verified "$stage/r8.jar" "$compiler"
   mv "$stage/r8.jar" "$cache/r8.jar"
 fi
-javac --release 8 -cp "$cache/android.jar" -d "$stage/classes" android/NetflixControls.java
+javac --release 8 -cp "$cache/android.jar" -d "$stage/classes" android/NetflixControls.java android/BrowserTab.java
 java -cp "$cache/r8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$cache/android.jar" \
   --output "$stage" "$stage"/classes/app/vave/*.class
