@@ -4,11 +4,11 @@ Vave connects exactly two people with a six-character code. The PWA and Android 
 
 ## Deploy the backend and PWA to AWS
 
-**Recover from Docker exit 137 on the existing server.** Run step 1 on the Mac, then step 2 on Ubuntu. Copy one line at a time. Stop on errors. The old container stays up during the build. A successful switch closes active rooms and clears chat.
+**Update Chrome browsing and website playback on the existing server.** These instructions include the low-memory build for Docker exit 137. Run step 1 on the Mac, then step 2 on Ubuntu. Copy one line at a time. Stop on errors. The old container stays up during the build. A successful switch closes active rooms and clears chat.
 
 ### 1. Mac · Publish the fix
 
-Skip this section when GitHub’s `main` branch already contains the updated Dockerfile and deployment script. If you use a pull request, merge these changes into `main` before continuing.
+Skip this section when GitHub’s `main` branch already contains the Chrome and video playback changes. If you use a pull request, merge these changes into `main` before continuing.
 
 ```bash
 cd ~/Documents/projects/vave
@@ -21,11 +21,11 @@ git status --short --branch
 Check that you are on `main` and only the intended files are staged.
 
 ```bash
-git add -- Dockerfile deploy.sh README.md
+git add -- README.md android public check-live.js deploy.sh media-discovery.js media-discovery.test.js netflix.test.js package.json package-lock.json rooms.test.js server.js smoke.js
 ```
 
 ```bash
-git commit -m "Reduce memory use during Vave deployment"
+git commit -m "Integrate Chrome browsing and improve website video playback"
 ```
 
 ```bash
@@ -81,7 +81,7 @@ curl -fsSI https://13.234.144.150/
 ```
 
 ```bash
-curl -fsSI https://13.234.144.150/dash.js
+curl -fsSI https://13.234.144.150/browser.js
 ```
 
 Close all Vave windows and reopen [Vave](https://13.234.144.150/). Create a room and join from a second device.
@@ -234,7 +234,7 @@ npm start
 Open http://localhost:3000 in two separate tabs. On two phones on the same trusted Wi-Fi, use the computer's LAN address instead, for example http://192.168.1.20:3000. Allow network access to the configured port. HTTP is suitable only for a trusted local test. Use HTTPS for PWA installation, tab capture and internet use.
 
 1. Choose **Create room**. Send the code to your friend, who enters it and taps the arrow.
-2. Choose **Chrome → Sample → Share video**. The sample is a 15-second animated fractal with stereo-compatible synthesized sound. The person sharing controls playback. Tap **Enable audio** if prompted.
+2. Choose **Chrome**. If a browser tab opens, close that tab to return to Vave. Choose **Sample → Share video**. The sample is a 15-second animated fractal with stereo-compatible synthesized sound. The person sharing controls playback. Tap **Enable audio** if prompted.
 3. Try pausing and seeking, exchanging messages, and briefly disconnecting one phone. **Stop** returns both users to source selection. Leaving ends the room when the server receives the exit message.
 4. For your own content, use public direct HTTPS video links or compatible websites. Direct links are sent in full to the other person and held by the server during playback. Avoid private links or URLs containing access credentials. Only share content you have permission to share.
 
@@ -261,29 +261,27 @@ The badge shows **ON** when linked, **?** when no matching timer is available an
 
 ## Watch a website video in the PWA
 
-Deploy the backend and web files together using [the AWS guide](#deploy-the-backend-and-pwa-to-aws). Close all Vave windows and reopen the PWA after deployment.
+Use steps 1 and 2 of the [AWS guide](#deploy-the-backend-and-pwa-to-aws) to update the server and PWA together. Close all Vave windows and reopen the app. Update Android viewers to APK 0.12 for the new players.
 
-1. Once both people have joined, select **Chrome**, paste the HTTPS address of the video page and press Go. Vave checks for videos on your device. If a list appears, select a source and play it to confirm it works.
-2. If you see only a thumbnail, select **Find video**. Use **Try address as video instead** for a direct media link, including one with no file extension. **Check public page** sends the page address, including its query string, to the Vave server. Use it only for public pages without private tokens. The server returns candidates only to you.
-3. Tap **Share video** once playback starts. On supported devices, **Stream live** sends the playing audio and video over WebRTC without sending the media link to the room. Keep the app open. **Share link** sends the full media URL to your friend and the room server. Both devices must be able to load that link. The host controls playback.
-4. If a site needs its own player, use **Open site** in a browser that supports tab capture. Start playback there, return to Vave, select **Share tab**, choose the original tab and enable tab audio. This shares the entire selected tab, including any other visible content. For a working embedded player, **Share video** can capture just the player area when the browser supports region capture. Select the current Vave tab with audio for that option.
-5. On devices without tab capture, try **Local file** for a saved video you have permission to share. This requires browser support for capturing a playing video element with audio. The file name and file address stay on your device.
+1. Tap **Chrome** in a connected room. On an installed Android PWA, Vave requests a [browser tab](https://web.dev/articles/add-manifest) for Google Search. Find the page, then use **Share → Vave** in Chrome. If Vave opens a second window, return to your original room and tap **Open page**. Other browsers control how external tabs open. You can also close the search tab and enter an HTTPS address in Vave, or use **Search videos** to search Wikimedia Commons.
+2. Choose a video from the list to preview it. Vave looks for video tags, lazy-loaded sources, public YouTube and Vimeo embeds, structured metadata and common player settings. For an address with no extension and a generic content type, Vave checks up to 512 bytes for a recognizable video or playlist header. A thumbnail alone does not establish that playback or capture is allowed.
+3. If you only see the page, tap **Find video → Check public page**. This sends the address including query parameters to your Vave server. Only check public pages without private tokens. The server checks up to two embedded player pages and returns up to six choices to you. It reads up to 512 KiB per HTTPS page, runs no site scripts, sends no login cookies and excludes private network destinations. A failed media preview keeps the website open.
+4. Once playback starts, tap **Share video**. **Stream live** sends the playing audio and video using WebRTC where supported. Keep Vave open. **Share link** sends the full media address to your friend and the server. Both devices need access to the video. For YouTube and Vimeo, both viewers use the provider’s player and follow the host’s controls.
+5. If the site needs its own player, choose a method below.
 
-**Why the thumbnail can work while playback fails** — a poster is a separate image. The site can prevent framing, restrict the stream to its own player or require a signed-in session. Vave can read published video tags, metadata and common JSON player settings. The public lookup reads up to 512 KiB from each requested HTTPS page, follows up to three validated redirects and returns at most six sources. It sends no login cookies, runs no page scripts and does not proxy media. Private network destinations and nonstandard ports are excluded from server lookups.
+| Device | How to share a playing website |
+| --- | --- |
+| Android with Vave APK 0.12 installed | Tap **Use APK → Open Vave Android**. Check the room code and website, then tap **Move room** in the APK. Start playback and choose **Share video**. This moves your seat and chat, closes your web session and leaves your friend connected. Use the default server on both clients. The link works once for 60 seconds. |
+| Desktop browser with tab capture | Choose **Open site**. Start playback there, return to Vave and choose **Share tab**. Select the original tab with audio. Everything visible in that tab is shared. For a working in-app embed, **Share video** on browsers with region capture lets you select the current Vave tab and crop to the player. |
+| Mobile browser without tab capture | Use a public link from the site’s player, a compatible saved video via **Local file**, or start sharing from a supported desktop browser. |
 
-**Website playback update**. Publish the changes in step 1, then run step 2 on the existing EC2 instance. The new players come from the Vave server, so deploy the PWA and backend together. Close all Vave windows and reopen after updating.
-
-- The PWA loads DASH (.mpd) using dash.js and MPEG transport streams (.ts, .m2ts, .mts) and FLV using mpegts.js. The player is loaded only when needed. Video and audio codecs must be supported by the browser. The PWA also tries native playback for formats including MP4, WebM, MOV, MKV, AVI and 3GP.
-- Vave detects media types in response headers, lazy-loaded video tags and common JSON player settings. If a source fails, tap **Videos** to try another. If a web player requires its original tab, use **Open site** and **Share tab** with audio in a supported desktop browser. On a mobile browser without tab capture, try a direct public link or a supported local file.
-- For a viewer on the existing Android APK, prefer **Stream live** when available for the new formats. **Share link** requires a compatible player on both devices. If live capture fails, Vave asks before sharing the address.
-
-The PWA uses native HLS playback when available and loads [hls.js](https://github.com/video-dev/hls.js) from the Vave server otherwise. Browser access to the playlist and its media segments is required. A site may permit direct playback while denying live capture. Protected media, expired URLs, sites with no accessible stream and browsers without a suitable sharing API can still prevent sharing. No Android installation is needed for the supported PWA paths.
+Vave uses native HLS when available and hls.js otherwise. It uses dash.js for DASH, mpegts.js for MPEG transport streams and FLV, and the device player for formats such as MP4, WebM and MOV. Actual codec support varies. Both the playlist and media segments must be accessible. A [cross-origin iframe](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe) can display a video without exposing it to the PWA. A site can also block framing, require a login or restrict playback to its player. Protected streams cannot be rebroadcast.
 
 ## Ad blocking
 
 Tap the **shield** beside the browser address bar to toggle filtering. It starts enabled and remembers the choice on the device. If a site breaks, turn it off and reopen the page. The filter checks a local list of 25 ad network domains and their subdomains. It does not send browsing history to a filtering provider.
 
-- **Android** checks WebView website requests before loading matching resources. Install `output/Vave.apk` to get the native filter.
+- **Android** checks WebView website requests before loading matching resources. Install `output/Vave.apk` to get the native filter. Chrome handles its own requests while its tab is open.
 - **PWA** checks URLs opened by Vave and requests that pass through its service worker. Deploy the updated PWA using the AWS instructions above. A PWA cannot generally filter requests made inside a third-party frame. The optional Chrome helper extends filtering into embedded sites on desktop.
 - **YouTube** ads remain in the official player, as required by the [YouTube API developer policies](https://developers.google.com/youtube/terms/developer-policies). Ads delivered from the same host as normal site content, ads stitched into a stream and unlisted services can still appear.
 
@@ -308,7 +306,7 @@ The test suite exercises the PWA filter, simulated Chrome extension rule updates
 
 Install the self-signed **output/Vave.apk** on a test phone running Android 8 or later with an up-to-date Android System WebView. Android defaults to https://13.234.144.150 and keeps previously saved HTTPS server overrides. Use **? → Server settings** to change it. The PWA connects to its hosting origin. Open https://13.234.144.150/ to use the same server.
 
-The debug build uses Python for the manifest and activity, plus Java for the Android media adapter. Its first build downloads checksum-pinned Android API 36 and D8 tools from Google. It requires a JDK, curl, unzip and shasum. Run `npm run apk` to rebuild. After signing and verification, the build replaces `output/Vave.apk` and removes older `output/Vave-*.apk` files. A failed verification leaves the previous APK in place. Version 0.11 targets Android 16 (API 36), requires HTTPS and uses APK Signature Scheme v2. The build prefers Android SDK apksigner on PATH and otherwise uses the JDK offline signer. Verification requires OpenSSL. The local debug key is in output/debug.p12. Keep it out of distribution. The included checks inspect package structure, target API, signed contents and APK v2 signature. Installation, native runtime behavior, keyboard resizing, audio, and browser compatibility still need verification on hardware. Use a current SDK build and production signing before store distribution.
+The debug build uses Python for the manifest and activity, plus Java for the Android media adapter. Its first build downloads checksum-pinned Android API 36 and D8 tools from Google. It requires a JDK, curl, unzip and shasum. Run `npm ci` before `npm run apk` to include the pinned video libraries. After signing and verification, the build replaces `output/Vave.apk` and removes older `output/Vave-*.apk` files. A failed verification leaves the previous APK in place. Version 0.12 targets Android 16 (API 36), requires HTTPS and uses APK Signature Scheme v2. The build prefers Android SDK apksigner on PATH and otherwise uses the JDK offline signer. Verification requires OpenSSL. The local debug key is in output/debug.p12. Keep it out of distribution. The included checks inspect package structure, target API, signed contents and APK v2 signature. Installation, native runtime behavior, keyboard resizing, audio, and browser compatibility still need verification on hardware. Use a current SDK build and production signing before store distribution.
 
 ### Android branding
 
@@ -316,9 +314,10 @@ The launcher uses the PWA waveform and dark violet background. The APK includes 
 
 ### Finding and sharing videos
 
-1. Tap **Chrome** in the connected room. On Android the in-app Chromium WebView opens Google Search with no Vave or Chrome account prompt. Search for a site or enter an HTTPS address. The PWA can search public Wikimedia Commons videos and open supported links. It cannot run the native Chrome app or inspect arbitrary cross-origin pages.
-2. Play a video. The share icon activates for detected playing videos in Android. Tap **Share video** to return to the room. Browser controls disappear and the chat is available again. For live website capture the source document remains active behind the player because closing it ends its media tracks.
-3. For YouTube, paste a watch, youtu.be, Shorts, live or embed URL. Both participants use YouTube's embedded player and the room synchronizes playback. YouTube can require a tap to play, require an account, or disable embedding. The Android player identifies the app with an HTTPS base URL per the [YouTube player requirements](https://developers.google.com/youtube/terms/required-minimum-functionality). The app does not extract or rebroadcast YouTube video files.
+1. Tap **Chrome** in the connected room. The APK opens Google Search in a [Chrome Custom Tab](https://developer.chrome.com/docs/android/custom-tabs/overview) when Chrome is installed. Search for a video page. Tap the video icon or choose **Play in Vave** from Chrome’s menu.
+2. Check the address and tap **Open page**. Chrome passes the page address. Vave reopens it in its own WebView, so playback position, cookies and sign-in may differ. The built-in browser also works when Chrome is unavailable. To enter an address directly, close the Chrome tab and use Vave’s address bar.
+3. Start playback inside Vave. For a single visible embedded player, **Open player** may appear. Check the displayed host and tap the button to load that player separately. Tap **Share video** when the video is playing. The browser controls disappear and chat returns. Live capture keeps the source page running behind the player until you stop sharing.
+4. For public Vimeo videos both viewers use Vimeo’s player. For YouTube, paste a watch, youtu.be, Shorts, live or embed URL. Both participants use YouTube's embedded player and the room synchronizes playback. YouTube can require a tap to play, require an account, or disable embedding. The Android player identifies the app with an HTTPS base URL per the [YouTube player requirements](https://developers.google.com/youtube/terms/required-minimum-functionality). The app does not extract or rebroadcast YouTube video files.
 
 In the Android Google Search preview, Vave checks the visible YouTube frame, the selected result ID and the Visit link. If one video is identified, Share opens the YouTube player from the beginning and waits for playback before sharing. If the preview is ambiguous, tap Visit or paste the video link. For owner-disabled embeds, send the link in chat to watch separately.
 
@@ -365,4 +364,4 @@ npm run smoke
 npm run apk
 ```
 
-The YouTube tests simulate the remote player API and exercise URL parsing, player selection, pause, seek, and embedding errors. Real YouTube playback requires network and device testing. The browser test uses Playwright request routing into the real HTTP handler and room logic. It covers two clients, a rejected third, sample playback and seeking, reconnect and queued chat, capture script negotiation of audio and video tracks, room closure, and pairing the Android HTML shell with the PWA using the configured AWS URL through local test routing. It also checks website discovery, explicit server consent, extensionless video playback, live audio/video track negotiation, local files and a simulated tab picker. When FFmpeg is installed, the test remuxes the sample into an HLS fixture for two-player playback. It saves screenshots in output/playwright. It does not test a listening network port, real ICE connectivity, the Android runtime, OS capture prompts, or installation. Test two physical phones on Wi-Fi and cellular with TURN before relying on the app for a long session.
+The Vimeo test exercises the packaged SDK against a simulated player. The YouTube tests simulate the remote player API and exercise URL parsing, player selection, pause, seek, and embedding errors. Real YouTube playback requires network and device testing. The browser test uses Playwright request routing into the real HTTP handler and room logic. It covers two clients, a rejected third, sample playback and seeking, reconnect and queued chat, capture script negotiation of audio and video tracks, room closure, and pairing the Android HTML shell with the PWA using the configured AWS URL through local test routing. It also checks website discovery, explicit server consent, extensionless video playback, live audio/video track negotiation, local files and a simulated tab picker. When FFmpeg is installed, the test remuxes the sample into HLS, DASH, MPEG-TS and FLV fixtures for two-player playback. The test also covers failed website previews, share-target review and moving a room to the Android shell. It saves screenshots in output/playwright. It does not test a listening network port, real ICE connectivity, the Android runtime, OS capture prompts, or installation. Test two physical phones on Wi-Fi and cellular with TURN before relying on the app for a long session.

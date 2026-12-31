@@ -44,6 +44,20 @@ test('uses MIME instead of a file extension and passes the checked address', asy
     assert.deepEqual(await discover(page + '#secret', { dns, request }), [{ url: page, hls }])
   }
 })
+test('checks a small media header for unlabelled downloads and ignores posters and HTML', async () => {
+  for (const [body, expected] of [
+    [Buffer.from('000000186674797069736f6d', 'hex'), { hls: false }],
+    [Buffer.from('1a45dfa37765626d', 'hex'), { hls: false }],
+    ['#EXTM3U\n#EXT-X-TARGETDURATION:6\n', { hls: true }],
+    ['<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011">', { hls: false, format: 'dash' }],
+    ['<html><img src="thumbnail.jpg"></html>', null],
+    [Buffer.from('000000186674797061766966', 'hex'), null],
+    [' '.repeat(512) + '#EXTM3U\n#EXT-X-TARGETDURATION:6\n', null],
+  ]) {
+    const request = async () => response('application/octet-stream', body)
+    assert.deepEqual(await discover(page, { dns, request }), expected ? [{ url: page, ...expected }] : [])
+  }
+})
 test('rejects local addresses, credentials, invalid ports and mixed DNS answers before connecting', async () => {
   const request = () => assert.fail('unexpected connection')
   for (const url of [
@@ -132,6 +146,51 @@ test('discovers lazy video and player data without running site code', () => {
       ['/four', true],
       ['/five', 'dash'],
       ['/six', 'dash'],
+    ],
+  )
+})
+
+test('looks inside a bounded number of public player frames and never executes their scripts', async () => {
+  const calls = []
+  const request = async (url) => {
+    calls.push(url.pathname)
+    return response(
+      'text/html',
+      url.pathname === '/watch'
+        ? '<iframe src="https://ad.example.test/banner"></iframe><iframe data-src="/embed/player"></iframe><iframe allowfullscreen src="/alt"></iframe><iframe src="/video3"></iframe>'
+        : '<iframe src="/player/nested"></iframe><script>jwplayer("clip").setup({"sources":[{"file":"/show.m3u8"}]});</script>',
+    )
+  }
+  assert.deepEqual(await discover(page, { dns, request }), [
+    { url: 'https://video.example.test/show.m3u8', hls: false },
+  ])
+  assert.deepEqual(calls, ['/watch', '/embed/player', '/alt'])
+})
+test('secondary player fetches use the same public DNS protections as the parent', async () => {
+  const calls = []
+  const request = async (url) => {
+    calls.push(url.href)
+    return response(
+      'text/html',
+      '<iframe src="https://private.example.test/player"></iframe><iframe allowfullscreen src="https://169.254.169.254/"></iframe>',
+    )
+  }
+  const resolve = (host) => (host.startsWith('private') ? [{ address: '10.0.0.1' }] : dns())
+  assert.deepEqual(await discover(page, { dns: resolve, request }), [])
+  assert.deepEqual(calls, [page])
+})
+test('embedded providers are recognized without visiting them or following unrelated links', () => {
+  const html = `<iframe src="//www.youtube-nocookie.com/embed/M7lc1UVf-VE?rel=0"></iframe>
+ <div data-vimeo-id="1234567"></div>
+ <script type="application/ld+json">{"@type":"VideoObject","embedUrl":"https://player.vimeo.com/video/1234"}</script>
+ <script>jwplayer("x").setup({"sources":[{"file":tool()}]})</script>
+ <iframe src="https://vimeo.com.example.test/video/123"></iframe>`
+  assert.deepEqual(
+    publishedVideos(html, page).map((x) => x.url),
+    [
+      'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+      'https://vimeo.com/1234567',
+      'https://player.vimeo.com/video/1234',
     ],
   )
 })

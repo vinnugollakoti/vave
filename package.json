@@ -10,6 +10,7 @@
     "dev": "node server.js"
   },
   "dependencies": {
+    "@vimeo/player": "2.30.4",
     "dashjs": "5.3.0",
     "hls.js": "1.6.13",
     "mpegts.js": "1.8.2",

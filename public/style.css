@@ -941,3 +941,56 @@ body.chat-keyboard #compose {
 .docked #partyAction {
   grid-area: 2 / 2;
 }
+#webStart {
+  width: min(100%, 336px);
+  margin-inline: auto;
+}
+#webStart .chrome {
+  height: 54px;
+  width: 54px;
+}
+#webStart .chrome:before {
+  height: 20px;
+  width: 20px;
+  border-width: 3px;
+}
+#webStart h2 {
+  margin-bottom: 26px;
+  font-size: 24px;
+}
+#webStart button {
+  height: 52px;
+  font-size: 16px;
+}
+#webStart #browserTip {
+  line-height: 1.5;
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 24px;
+}
+.reviewAddress {
+  overflow-wrap: anywhere;
+  max-height: 20vh;
+  overflow: auto;
+  color: var(--accent);
+}
+#siteTools #siteHome {
+  color: var(--muted);
+  padding: 0 6px;
+}
+#siteTools > div:first-child {
+  flex-wrap: wrap;
+}
+
+#androidBrowserLink {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16px;
+  text-decoration: none;
+  margin-bottom: 10px;
+}
+#siteTools #useAndroid {
+  color: var(--accent);
+  padding-inline: 4px;
+}

@@ -4,7 +4,13 @@ import { lookup } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
 import { get } from 'node:https'
 import sax from 'sax'
-import { readVideoData, mediaInfo } from './public/video-data.js'
+import {
+  readVideoData,
+  mediaInfo,
+  directMedia,
+  embeddedSource,
+  readPlayerSetup,
+} from './public/video-data.js'
 
 const reserved = new BlockList()
 for (const subnet of [
@@ -50,23 +56,43 @@ function publicURL(raw, base) {
   if (url.href.length <= 4096) return url
 }
 
-export function publishedVideos(html, page) {
+export function publishedVideos(html, page, embeds = new Set()) {
   let base = page,
     inVideo = false,
     json = false
   const sources = new Map()
   const add = (value, type = '') => {
     const url = publicURL(value, base)
-    if (url && (sources.size < 6 || sources.has(url.href))) {
+    if (url && url.href !== page && (sources.size < 6 || sources.has(url.href))) {
       const item = mediaInfo(url.href, type)
       if (!sources.has(url.href) || item.format || item.hls) sources.set(url.href, item)
     }
+  }
+  const embed = (raw) => {
+    const url = publicURL(raw, base)
+    if (!url) return
+    const playable = embeddedSource(url.href)
+    if (playable) add(playable)
+    else if (embeds.size < 2 && url.href !== page) embeds.add(url.href)
   }
   const parser = sax.parser(false, { lowercase: true })
   parser.onopentag = ({ name, attributes: a }) => {
     if (parser.tags.length > 1024) throw Error('Too many nested tags')
     if (name === 'base') base = publicURL(a.href, page)?.href || base
-    if (a['data-setup']) readVideoData(a['data-setup'], add)
+    if (name === 'iframe' && a.width !== '0' && a.height !== '0') {
+      const src = a['data-src'] || a['data-lazy-src'] || a.src
+      if (
+        embeddedSource(src, base) ||
+        /player|video|embed|watch|stream/i.test([src, a.title, a.allow, a.class].join(' ')) ||
+        'allowfullscreen' in a
+      )
+        embed(src)
+    }
+    if (a['data-vimeo-id'] && /^\d{1,13}$/.test(a['data-vimeo-id']))
+      embed('https://vimeo.com/' + a['data-vimeo-id'])
+    if (name === 'meta' && /^(?:twitter:player|embedurl)$/i.test(a.name || a.property || a.itemprop || ''))
+      embed(a.content)
+    if (a['data-setup']) readVideoData(a['data-setup'], add, embed)
     if (a['data-sources']) readVideoData('{"sources":' + a['data-sources'] + '}', add)
     add(a['data-hls'], 'hls')
     add(a['data-dash'], 'dash')
@@ -82,8 +108,11 @@ export function publishedVideos(html, page) {
       /^(og:video(:url|:secure_url)?|twitter:player:stream|contenturl)$/i.test(
         a.property || a.name || a.itemprop || '',
       )
-    )
+    ) {
       add(a.content)
+      if (/^og:video/i.test(a.property || '') && /\/(?:embed|player)(?:[/.?]|$)/i.test(a.content || ''))
+        embed(a.content)
+    }
     if (name === 'link' && a.as === 'video') add(a.href, a.type)
     if (name === 'script') json = /^application\/(ld\+)?json$/i.test(a.type || '')
   }
@@ -91,7 +120,8 @@ export function publishedVideos(html, page) {
     if (name === 'video') inVideo = false
   }
   parser.onscript = (text) => {
-    if (json) readVideoData(text, add)
+    if (json) readVideoData(text, add, embed)
+    else readPlayerSetup(text, add, embed)
   }
   // Fragments can contain several sibling elements without an html root.
   try {
@@ -122,35 +152,57 @@ function fetchHeaders(url, address, signal) {
 }
 
 export async function discover(raw, { dns = lookup, request = fetchHeaders } = {}) {
-  let url = publicURL(raw)
+  // One level of player documents, with a single time and request budget.
+  // The same DNS checks and address pinning apply at every hop.
   const signal = AbortSignal.timeout(7000)
-  for (let n = 0; url && n < 4; n++) {
-    const records = await dns(url.hostname, { family: 4, all: true })
-    if (!records.length || records.some(({ address }) => isIP(address) !== 4 || reserved.check(address)))
-      return []
-    signal.throwIfAborted()
-    const res = await request(url, records[0].address, signal)
+  let remaining = 6
+  const embeds = new Set()
+  const read = async (address, top) => {
+    let url = publicURL(address)
+    for (let n = 0; url && n < 4 && remaining > 0; n++) {
+      remaining--
+      const records = await dns(url.hostname, { family: 4, all: true })
+      if (!records.length || records.some(({ address }) => isIP(address) !== 4 || reserved.check(address)))
+        return []
+      signal.throwIfAborted()
+      const res = await request(url, records[0].address, signal)
+      try {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+          url = publicURL(res.headers.location, url)
+          continue
+        }
+        if (res.statusCode !== 200 && res.statusCode !== 206) return []
+        const mime = (res.headers['content-type'] || '').split(';')[0].toLowerCase().trim()
+        if (mime !== 'text/html' && mime !== 'application/xhtml+xml') {
+          const chunks = res[Symbol.asyncIterator]()
+          const item = await directMedia(url.href, mime, () => chunks.next())
+          return item ? [item] : []
+        }
+        let left = 512 * 1024
+        const parts = []
+        for await (const chunk of res) {
+          parts.push(chunk.subarray(0, left))
+          left -= chunk.length
+          if (left <= 0) break
+        }
+        return publishedVideos(Buffer.concat(parts).toString(), url.href, top ? embeds : undefined)
+      } finally {
+        res.destroy()
+      }
+    }
+    return []
+  }
+  const results = await read(raw, true)
+  const found = new Map(results.map((item) => [item.url, item]))
+  for (const link of embeds) {
+    if (found.size >= 6 || signal.aborted || remaining <= 0) break
     try {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-        url = publicURL(res.headers.location, url)
-        continue
+      for (const item of await read(link, false)) {
+        if (found.size < 6) found.set(item.url, item)
       }
-      if (res.statusCode !== 200 && res.statusCode !== 206) return []
-      const mime = (res.headers['content-type'] || '').split(';')[0].toLowerCase().trim()
-      const item = mediaInfo(url.href, mime)
-      if (/^video\//.test(mime) || item.hls || item.format) return [item]
-      if (mime !== 'text/html' && mime !== 'application/xhtml+xml') return []
-      let left = 512 * 1024
-      const parts = []
-      for await (const chunk of res) {
-        parts.push(chunk.subarray(0, left))
-        left -= chunk.length
-        if (left <= 0) break
-      }
-      return publishedVideos(Buffer.concat(parts).toString(), url.href)
-    } finally {
-      res.destroy()
+    } catch {
+      /* Preserve results if a secondary player cannot be checked. */
     }
   }
-  return []
+  return [...found.values()]
 }

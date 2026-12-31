@@ -130,12 +130,22 @@ export function connect(ws, resolveVideos = discover) {
         if (rooms.size >= 5000) return error('Server busy. Please try later.')
         room = { code: createCode(), peers: [], chat: [], media: null }
         rooms.set(room.code, room)
-      } else if (m.type === 'join' || m.type === 'resume') {
+      } else if (m.type === 'join' || m.type === 'resume' || m.type === 'browser-transfer') {
         room = rooms.get(m.code)
         if (!room) return error('Room not found. Check the code or create a new room.')
-        if (m.type === 'resume') {
-          me = room.peers.find((p) => p.token === m.token)
-          if (!me) return error('This session expired. Create a new room.')
+        if (m.type !== 'join') {
+          if (m.type === 'browser-transfer') {
+            const seat = room.peers.find(
+              (p) => p.transfer && p.transfer.ticket === m.ticket && p.transfer.expires > now,
+            )
+            if (!seat || room.media) return error('Room transfer expired or playback already started.')
+            me = seat
+            me.token = token()
+          } else {
+            me = room.peers.find((p) => p.token === m.token)
+            if (!me) return error('This session expired. Create a new room.')
+          }
+          delete me.transfer
           clearTimeout(me.timer)
           const previous = me.ws
           me.ws = ws
@@ -161,6 +171,7 @@ export function connect(ws, resolveVideos = discover) {
         now,
         ice: iceServers(),
         paired: room.peers.length === 2,
+        browserTransfer: true,
       })
       broadcast(room, {
         type: 'presence',
@@ -174,6 +185,12 @@ export function connect(ws, resolveVideos = discover) {
     if (m.type === 'leave') return end(room)
     const other = room.peers[1 - me.id]
     if (!other) return
+    if (m.type === 'prepare-browser' && Number.isSafeInteger(m.id)) {
+      if (room.media || other.ws?.readyState !== 1) return
+      me.transfer = { ticket: token(), expires: now + 60000 }
+      return send(ws, { type: 'browser-link', ticket: me.transfer.ticket, id: m.id })
+    }
+    if (m.type === 'share') for (const peer of room.peers) delete peer.transfer
     if (m.type === 'find-video' && typeof m.url === 'string' && Number.isSafeInteger(m.id)) {
       const reply = (sources) => send(ws, { type: 'video-sources', id: m.id, sources })
       if (room.media || !other.ws || activeLookups >= 8 || me.finding || now - (me.lastFind || 0) < 2000)
@@ -305,6 +322,7 @@ const mime = {
   mp4: 'video/mp4',
 }
 const players = new Map([
+  ['/vimeo-sdk.js', './node_modules/@vimeo/player/dist/player.min.js'],
   ['/hls.js', './node_modules/hls.js/dist/hls.min.js'],
   ['/dash.js', './node_modules/dashjs/dist/modern/umd/dash.mediaplayer.min.js'],
   ['/mpegts.js', './node_modules/mpegts.js/dist/mpegts.js'],

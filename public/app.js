@@ -73,7 +73,11 @@ function settings() {
 $('helpBtn').onclick = () =>
   modal(
     'How it works',
-    '1. Create a room and send your six-character code to one friend.\n\n2. Open Chrome in the room. Play a video, then select Share video to watch together. You can also paste a YouTube link.\n\n3. On supported browsers, Share tab lets you choose a tab with audio. Some sites block embedding or capture.\n\n4. For Netflix, invite your friend with a title link. Each viewer plays it in Netflix. Link a supported player or follow the shared timer. Both people can control the room.\n\nLeaving ends the room and clears the chat for both people.',
+    '1. Create a room and send your six-character code to one friend.\n\n2. Tap Chrome. ' +
+      (apk
+        ? 'In Chrome choose Play in Vave, then open the page and start the video again.'
+        : 'Search the web or open a video address. In the installed Android PWA, use Chrome’s Share menu to send the page back to Vave.') +
+      ' Tap Share video once it plays.\n\n3. On supported browsers, Share tab lets you choose a tab with audio. Some sites block embedding or capture.\n\n4. For Netflix, invite your friend with a title link. Each viewer plays it in Netflix. Link a supported player or follow the shared timer. Both people can control the room.\n\nLeaving ends the room and clears the chat for both people.',
     apk ? 'Server settings' : 'Got it',
     apk ? settings : null,
   )
@@ -87,7 +91,7 @@ function reset(message) {
   const old = ws
   ws = null
   old?.close()
-  pendingNetflix = null
+  pendingNetflix = pendingPage = handoffPage = handoffRequest = null
   session = media = intent = null
   paired = online = false
   tries = 0
@@ -185,7 +189,14 @@ function receive(m) {
       return reset('Room ended.')
     case 'error':
       return reset(m.message)
+    case 'browser-link':
+      return showAndroidLink(m)
     case 'ready':
+      $('useAndroid').hidden =
+        apk ||
+        !m.browserTransfer ||
+        !/Android/i.test(navigator.userAgent) ||
+        location.origin !== defaultServer
       tries = 0
       intent = null
       session = { code: m.code, token: m.token, id: m.id }
@@ -219,6 +230,12 @@ function receive(m) {
       $('people').textContent = online ? '2 in room' : '1 in room'
       if (stopPending && media) return stop()
       if (online) {
+        if (handoffPage && !media) {
+          const page = handoffPage
+          handoffPage = null
+          navigate(page)
+        }
+        if (pendingPage && !nativeUrl && !media && !dialog.open) reviewPage()
         if (media?.mode === 'live' && !mine() && !['connected', 'connecting'].includes(pc?.connectionState))
           signal({ ready: true })
         sync()
@@ -395,16 +412,17 @@ function newTab(initialUrl = null) {
   player()
   $('share').disabled = true
   $('url').value = ''
-  if (apk) browse(initialUrl || 'https://www.google.com/')
+  if (apk && initialUrl) browse(initialUrl)
   else {
     $('screen').hidden = true
     $('startPage').hidden = false
-    $('url').placeholder = 'Search or paste URL'
+    $('url').placeholder = 'Search or enter website'
+    $('webStart').hidden = false
+    $('share').hidden = true
+    $('previous').hidden = true
     $('results').replaceChildren()
-    $('url').focus()
   }
 }
-$('chrome').onclick = () => newTab()
 $('url').onfocus = () => $('url').select()
 $('back').onclick = cleanup
 $('previous').onclick = () => {
@@ -423,7 +441,8 @@ $('navigate').onsubmit = (e) => {
     (!value.split('/')[0].includes('.') || /\s/.test(value.split('/')[0]))
   ) {
     if (apk) return navigate('https://www.google.com/search?q=' + encodeURIComponent(value))
-    return searchVideos(value)
+    openChrome(googleHome + 'search?q=' + encodeURIComponent(value))
+    return
   }
   try {
     const u = new URL(value.includes('://') ? value : 'https://' + value)
@@ -438,6 +457,7 @@ $('navigate').onsubmit = (e) => {
 async function searchVideos(query) {
   newTab()
   $('url').value = query
+  $('webStart').hidden = true
   $('url').blur()
   hint('Searching Wikimedia Commons…')
   const params = new URLSearchParams({
@@ -489,12 +509,14 @@ function navigate(url) {
   $('url').value = url === '/sample.mp4' ? '' : url
   const yt = youtubeVideo(url)
   if (yt) return openYoutube(yt)
+  const vm = vimeoLink(url)
+  if (vm) return openVimeo(vm)
   if (url === '/sample.mp4') return loadVideo(url)
   if (
     extraFormat(url) ||
     /\.(mp4|webm|m4v|ogv|ogg|mov|m3u8|mkv|3gp|3g2|avi|mpg|mpeg|f4v)$/i.test(new URL(url).pathname)
   )
-    return apk ? loadVideo(url) : previewSource(url)
+    return loadVideo(url)
   browse(url)
 }
 function player() {
@@ -527,7 +549,8 @@ function playError(e) {
   if (e.name === 'NotAllowedError') {
     $('play').hidden = false
     $('sound').hidden = true
-  } else if (e.name !== 'AbortError') toast('This video could not play. Try a public MP4 or WebM link.')
+  } else if (e.name !== 'AbortError' && !sitePage)
+    toast('Playback failed. Check the address or try another source.')
 }
 $('sound').onclick = () => {
   video.muted = !video.muted
@@ -538,6 +561,7 @@ $('play').onclick = () => {
   video.play().catch(playError)
 }
 video.onplaying = () => {
+  acceptPreview()
   if (preview && !media && !youtube) {
     $('share').disabled = !video.videoWidth
     if (!video.videoWidth) hint('No video track was found. Choose another source.')
@@ -562,11 +586,13 @@ video.onerror = () => {
     video.play().catch(playError)
     return
   }
-  if (!apk && !youtube && (preview || media?.mode === 'url')) {
+  if (!youtube && !vimeo && (preview || media?.mode === 'url')) {
     sourceFailure()
   } else if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
 }
 function cleanup() {
+  $('openPlayer').hidden = true
+  closeVimeo()
   clearNetflix()
   clearSite()
   youtube = null
@@ -622,6 +648,10 @@ async function keepAwake() {
 }
 $('share').onclick = () => {
   if (!online) return toast('Wait for your friend to reconnect.')
+  if (vimeo) {
+    if (vimeo.ready && !media) send({ type: 'share', mode: 'url', url: vimeo.url })
+    return
+  }
   if (fileURL) return streamElement()
   if (!apk && !youtube && preview?.startsWith('https://')) return chooseSharing()
   if (preview) {
@@ -725,6 +755,14 @@ function changeMedia(next) {
       hint('This shared link is on a blocked ad network. Stop sharing to choose another source.')
       return
     }
+    const vm = vimeoLink(media.url)
+    if (vm) {
+      $('sound').hidden = true
+      if (!vimeo) openVimeo(vm)
+      else if (mine()) sync()
+      else follow(media)
+      return
+    }
     const yt = youtubeVideo(media.url)
     if (yt) {
       if (!youtube) openYoutube(yt, media.at || yt.start)
@@ -769,6 +807,11 @@ function changeMedia(next) {
   }
 }
 function sync() {
+  if (vimeo) {
+    if (mine() && vimeo.ready && !stopPending)
+      send({ type: 'sync', session: media.session, at: vimeo.at, playing: vimeo.playing })
+    return
+  }
   if (youtube) {
     if (mine() && youtube.ready && !stopPending)
       send({ type: 'sync', session: media.session, at: youtube.at, playing: youtube.playing })
@@ -786,6 +829,7 @@ for (const name of ['pause', 'seeked', 'waiting', 'ended']) video.addEventListen
 function follow(state) {
   media = state
   const target = state.at + (state.playing ? Math.max(0, Date.now() + offset - state.now) / 1000 : 0)
+  if (vimeo) return followVimeo(target, state.playing)
   if (youtube) return followYoutube(target, state.playing)
   if (video.readyState < 1) return
   const diff = target - video.currentTime
@@ -794,6 +838,7 @@ function follow(state) {
   if (!state.playing) video.pause()
   else if (video.paused && $('play').hidden) video.play().catch(playError)
 }
+video.onloadeddata = acceptPreview
 video.onloadedmetadata = () => {
   if (media?.mode === 'url' && !mine()) follow(media)
 }
@@ -889,6 +934,7 @@ function nativeResize() {
 }
 function nativeClose() {
   if (nativeUrl) commands = ['H0', 'Uabout:blank']
+  else if (apk) commands = commands.filter((command) => !command.startsWith('C'))
   nativeUrl = ''
 }
 function nativeSignal(data) {
@@ -983,6 +1029,7 @@ function inspectPage(v, parseYoutube) {
     location.pathname === '/search'
   const direct = parseYoutube(location.href)
   const candidates = new Map()
+  const players = new Set()
   function add(value) {
     const yt = parseYoutube(value)
     if (yt) candidates.set(yt.id, yt.url)
@@ -999,7 +1046,17 @@ function inspectPage(v, parseYoutube) {
   }
   if (!direct) {
     for (const frame of document.querySelectorAll('iframe[src]')) {
-      if (frame.clientWidth >= 160 && frame.clientHeight >= 90 && visible(frame)) add(frame.src)
+      if (frame.clientWidth < 160 || frame.clientHeight < 90 || !visible(frame)) continue
+      add(frame.src)
+      if (
+        !v &&
+        !google &&
+        !frame.contentDocument &&
+        frame.src.startsWith('https://') &&
+        (frame.allowFullscreen ||
+          /player|video|embed|picture-in-picture/i.test([frame.src, frame.title, frame.allow].join(' ')))
+      )
+        players.add(frame.src)
     }
   }
   let preview = false
@@ -1040,12 +1097,17 @@ function inspectPage(v, parseYoutube) {
     protected: !!v?.mediaKeys,
     at: ad ? 0 : v?.currentTime || 0,
     selected: candidates.size === 1 ? candidates.values().next().value : null,
+    playerFrame: players.size === 1 ? players.values().next().value : null,
     searchPreview: google && (preview || candidates.size > 0 || !!v),
     ad,
   }
 }
 let currentPage = null,
   lastCheck = 0
+$('openPlayer').onclick = () => {
+  const url = currentPage?.playerFrame
+  if (apk && nativeUrl && !media && url && !$('openPlayer').hidden) navigate(url)
+}
 window.hostPoll = () => {
   if (commands.length) return commands.shift()
   if (apk && media?.mode === 'netflix') return nativePartyPoll()
@@ -1065,13 +1127,17 @@ window.hostReply = (value) => {
     return
   }
   if (value?.kind === 'page' && !media) {
+    $('openPlayer').hidden = true
+    $('share').hidden = false
     if (typeof value.url !== 'string' || !value.url.startsWith('https://')) {
       currentPage = null
       $('share').disabled = true
       return
     }
+    const playerFrame = usableSource(value.playerFrame)
     if (
       currentPage?.selected !== value.selected ||
+      currentPage?.playerFrame !== playerFrame ||
       currentPage?.searchPreview !== value.searchPreview ||
       currentPage?.ad !== value.ad ||
       currentPage?.url !== value.url ||
@@ -1079,7 +1145,7 @@ window.hostReply = (value) => {
       currentPage?.protected !== value.protected
     )
       hint()
-    currentPage = value
+    currentPage = { ...value, playerFrame }
     if (document.activeElement !== $('url')) $('url').value = value.url
     if (youtubeVideo(value.selected)) {
       $('share').disabled = false
@@ -1098,6 +1164,15 @@ window.hostReply = (value) => {
     const blocked = value.protected && !youtubeVideo(value.url)
     $('share').disabled = !value.playing || blocked
     if (blocked) hint('This player uses protected media and cannot be shared.')
+    else if (!value.playing && currentPage.playerFrame && !isNetflixSite(currentPage.playerFrame)) {
+      $('openPlayer').hidden = false
+      $('share').hidden = true
+      hint(
+        'Open the player from ' +
+          new URL(currentPage.playerFrame).hostname +
+          ' to play it here before sharing.',
+      )
+    }
     return
   }
   if (value === 'live' && !media) {
@@ -1171,6 +1246,7 @@ new ResizeObserver(() => {
 if (apk) new ResizeObserver(nativeResize).observe($('screen'))
 initSiteVideo()
 initNetflix()
+initBrowser()
 updateAdFilter()
 draw()
 if (session) openSocket()

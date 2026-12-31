@@ -1,5 +1,5 @@
 importScripts('/ad-filter.js', '/netflix.js')
-const version = 'vave-12'
+const version = 'vave-13'
 const preferenceCache = 'settings-vave'
 const disabledKey = '/.filter-disabled'
 self.addEventListener('message', (event) => {
@@ -15,6 +15,8 @@ self.addEventListener('message', (event) => {
 const shell = [
   '/',
   '/app.js',
+  '/browser.js',
+  '/vimeo.js',
   '/site-video.js',
   '/netflix.js',
   '/party-controls.js',
@@ -40,8 +42,8 @@ self.addEventListener('activate', (e) =>
 )
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
-  // A mobile share can contain text plus tracking parameters. Only pass
-  // the canonical title path to the app, and never auto-send it to a room.
+  // Keep incoming addresses in the fragment only, away from server logs.
+  // Never share an incoming URL with another viewer without confirmation.
   if (url.origin === location.origin && url.pathname === '/share-title' && e.request.method === 'POST') {
     e.respondWith(
       (async () => {
@@ -49,6 +51,25 @@ self.addEventListener('fetch', (e) => {
         try {
           const form = await e.request.formData()
           title = netflixLink(form.get('url')) || netflixLink(form.get('text'))
+          if (!title) {
+            const text = String(form.get('url') || form.get('text') || '')
+            const raw = text.match(/(?:^|\s)(https:\/\/[^\s<>]+)/i)?.[1]
+            if (raw && raw.length <= 8192) {
+              const page = new URL(raw)
+              if (
+                !page.username &&
+                !page.password &&
+                page.origin !== location.origin &&
+                !/(^|\.)netflix\.com(\.|$)/i.test(page.hostname)
+              ) {
+                page.hash = ''
+                return Response.redirect(
+                  location.origin + '/#website=' + encodeURIComponent(page.href),
+                  303,
+                )
+              }
+            }
+          }
         } catch {}
         const route = title ? new URL(title).pathname : 'invalid'
         return Response.redirect(location.origin + '/#netflix=' + route, 303)

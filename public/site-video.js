@@ -1,8 +1,9 @@
 // Only the original site is contacted during automatic discovery. Access
 // through the Vave server is a separate, explicit choice for public URLs.
-let sitePage, fileURL, localCheck, sourceTimer
+let sitePage, fileURL, localCheck, sourceTimer, previewTimer
 let siteRequest = 0
 let pageSources = []
+const failedSources = new Set()
 let hlsPlayer,
   hlsSource = false,
   canStreamSource = false
@@ -14,6 +15,7 @@ const captureElement =
 function cancelDiscovery() {
   siteRequest++
   clearTimeout(sourceTimer)
+  clearTimeout(previewTimer)
   localCheck?.abort()
   $('findVideo').disabled = false
   $('sourceList').replaceChildren()
@@ -31,8 +33,10 @@ function releaseSource() {
 }
 function clearSite() {
   cancelDiscovery()
+  handoffRequest = null
   releaseSource()
   sitePage = null
+  failedSources.clear()
   pageSources = []
   if (fileURL) URL.revokeObjectURL(fileURL)
   fileURL = null
@@ -69,12 +73,12 @@ function usableSource(raw, base) {
 
 async function localSources(url, signal) {
   const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal })
-  const { readVideoData, mediaInfo } = await import('./video-data.js')
+  const { readVideoData, mediaInfo, directMedia, embeddedSource, readPlayerSetup } = await import(
+    './video-data.js'
+  )
   const type = response.headers.get('content-type')?.toLowerCase() || ''
-  if (!response.ok || !/^(text\/html|application\/xhtml\+xml)/.test(type)) {
+  if (!response.ok || !response.body) {
     response.body?.cancel().catch(() => {})
-    const direct = mediaInfo(response.url, type)
-    if (response.ok && (/^video\//.test(type) || direct.format || direct.hls)) return [direct]
     return []
   }
   const reader = response.body.getReader()
@@ -82,6 +86,10 @@ async function localSources(url, signal) {
   let html = '',
     left = 512 * 1024
   try {
+    if (!/^(text\/html|application\/xhtml\+xml)/.test(type)) {
+      const direct = await directMedia(response.url, type, () => reader.read())
+      return direct ? [direct] : []
+    }
     while (left > 0) {
       const { value, done } = await reader.read()
       if (done) break
@@ -98,11 +106,12 @@ async function localSources(url, signal) {
   const base =
     usableSource(root.querySelector('base[href]')?.getAttribute('href'), response.url) || response.url
   const candidates = []
+  const embed = (raw) => add(embeddedSource(raw, base))
   function add(raw, mime = '') {
     if (typeof mime !== 'string') mime = ''
     const source = usableSource(raw, base)
     const item = mediaInfo(source, mime)
-    if (source && (!/^audio\//i.test(mime) || item.hls)) candidates.push(item)
+    if (source && source !== response.url && (!/^audio\//i.test(mime) || item.hls)) candidates.push(item)
   }
   for (const el of root.querySelectorAll(
     'video[src],video[data-src],video[data-lazy-src],video source[src],video source[data-src],video source[data-lazy-src],meta[property^="og:video"],meta[name="twitter:player:stream"],meta[itemprop="contentUrl"],link[as="video"]',
@@ -125,19 +134,31 @@ async function localSources(url, signal) {
     '[data-setup],[data-sources],[data-video-src],[data-video-url],[data-hls],[data-dash]',
   )) {
     const data = el.dataset
-    if (data.setup) readVideoData(data.setup, add)
+    if (data.setup) readVideoData(data.setup, add, embed)
     if (data.sources) readVideoData('{"sources":' + data.sources + '}', add)
     add(data.hls, 'hls')
     add(data.dash, 'dash')
     add(data.videoSrc || data.videoUrl)
   }
-  const scripts = root.querySelectorAll(
-    'script[type="application/ld+json"],script[type="application/json"]',
-  )
-  if (scripts.length) {
-    for (const script of scripts) readVideoData(script.textContent, add)
+  for (const el of root.querySelectorAll(
+    'iframe,meta[name="twitter:player"],meta[itemprop="embedUrl"],[data-vimeo-id]',
+  )) {
+    if (el.dataset.vimeoId) embed('https://vimeo.com/' + el.dataset.vimeoId)
+    else embed(el.dataset.src || el.dataset.lazySrc || el.getAttribute('src') || el.getAttribute('content'))
+  }
+  for (const script of root.querySelectorAll('script:not([src])')) {
+    if (/^application\/(?:ld\+)?json$/i.test(script.type)) readVideoData(script.textContent, add, embed)
+    else readPlayerSetup(script.textContent, add, embed)
   }
   return candidates
+}
+function siteFallback() {
+  if (navigator.mediaDevices?.getDisplayMedia) {
+    return window.CropTarget
+      ? 'Play the video below and tap Share video. If the site blocks embedding, use Open site and then Share tab with audio.'
+      : 'Use Open site, start the video and return to Vave to share that tab with audio.'
+  }
+  return 'This site needs its own player. For a YouTube or Vimeo embed, copy the video link from its Share menu. On Android, try the Vave APK for in-page playback.'
 }
 function offerSources(id, sources) {
   if (id !== siteRequest || !sitePage || media) return
@@ -145,22 +166,17 @@ function offerSources(id, sources) {
   const links = new Map()
   for (const source of sources) {
     const url = usableSource(source.url)
-    if (url) links.set(url, source.format || (source.hls && 'hls') || links.get(url) || extraFormat(url))
+    if (url && !failedSources.has(url))
+      links.set(url, source.format || (source.hls && 'hls') || links.get(url) || extraFormat(url))
     if (links.size === 6) break
   }
   if (!links.size) {
     pageSources = []
     $('findVideo').textContent = 'Find video'
-    hint(
-      navigator.mediaDevices?.getDisplayMedia
-        ? 'No public video found. Open the site, play it there, then return and use Share tab with audio.'
-        : captureElement
-          ? 'No public video found. Try a direct video link or choose a saved video with Local file.'
-          : 'No public video found. Try a direct MP4 link or use Share tab in desktop Chrome.',
-    )
+    hint('No separate video link was published. ' + siteFallback())
     return
   }
-  pageSources = sources
+  pageSources = sources.filter((item) => links.has(item.url))
   $('findVideo').textContent = 'Videos (' + links.size + ')'
   hint('Choose a video to preview before sharing.')
   let index = 0
@@ -170,7 +186,13 @@ function offerSources(id, sources) {
     button.textContent =
       ++index +
       '. ' +
-      (format ? format.toUpperCase() + ' · ' : '') +
+      (youtubeVideo(url)
+        ? 'YouTube · '
+        : vimeoLink(url)
+          ? 'Vimeo · '
+          : format
+            ? format.toUpperCase() + ' · '
+            : '') +
       source.hostname +
       ' / ' +
       (source.pathname.split('/').pop() || 'Video')
@@ -178,46 +200,91 @@ function offerSources(id, sources) {
     $('sourceList').append(button)
   }
 }
-async function previewSource(url, format) {
-  cancelDiscovery()
+// Keep the real website mounted until the selected player produces a
+// video track. An HTML response, network error or stale request must never
+// replace a working page with a broken video element.
+function acceptPreview() {
+  if (!sitePage || !preview || !video.videoWidth || media) return
+  clearTimeout(previewTimer)
   $('screen').querySelector('iframe')?.remove()
   video.hidden = false
   $('share').hidden = false
-  $('share').disabled = true
-  $('sample').hidden = true
-  $('play').hidden = true
-  const yt = youtubeVideo(url)
-  if (yt) {
-    clearSite()
-    video.pause()
-    video.removeAttribute('src')
-    video.load()
-    openYoutube(yt)
-    return
+}
+function recoverPage(reason, failedUrl = preview) {
+  const frame = $('screen').querySelector('iframe')
+  if (!sitePage || !frame || media) return false
+  clearTimeout(previewTimer)
+  if (failedUrl) {
+    failedSources.add(failedUrl)
+    pageSources = pageSources.filter((item) => item.url !== failedUrl)
+    $('findVideo').textContent = pageSources.length ? 'Videos (' + pageSources.length + ')' : 'Find video'
   }
-  // A page can publish a bare link with no type. Inspect the selected
-  // resource only and cancel the response body before loading the player.
-  if (!format && !extraFormat(url) && !/\.[a-z0-9]{2,5}$/i.test(new URL(url).pathname)) {
-    const id = siteRequest
+  preview = null
+  releaseSource()
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+  video.hidden = true
+  $('play').hidden = true
+  const crop = !!navigator.mediaDevices?.getDisplayMedia && !!window.CropTarget
+  $('share').hidden = !crop
+  $('share').disabled = !crop
+  $('findVideo').disabled = false
+  hint(
+    reason +
+      ' ' +
+      (pageSources.length
+        ? 'Tap Videos to try another source.'
+        : 'Tap Find video to check embedded players. ' + siteFallback()),
+  )
+  return true
+}
+async function previewSource(url, format) {
+  if (!sitePage || media) return
+  if (youtubeVideo(url) || vimeoLink(url)) return navigate(url)
+  cancelDiscovery()
+  const id = siteRequest
+  const hasPage = !!$('screen').querySelector('iframe')
+  $('share').disabled = true
+  $('play').hidden = true
+  hint('Checking this video…')
+  if (!format && !extraFormat(url)) {
     const controller = (localCheck = new AbortController())
     const timer = setTimeout(() => controller.abort(), 3000)
     try {
-      const { mediaInfo } = await import('./video-data.js')
+      const { directMedia } = await import('./video-data.js')
       const response = await fetch(url, {
         signal: controller.signal,
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
       })
-      response.body?.cancel().catch(() => {})
-      if (response.ok) {
-        const info = mediaInfo(response.url, response.headers.get('content-type'))
-        format = info.format || (info.hls && 'hls') || extraFormat(response.url)
+      const type = response.headers.get('content-type') || ''
+      const reader = response.body?.getReader()
+      let info
+      try {
+        if (response.ok && reader) info = await directMedia(response.url, type, () => reader.read())
+      } finally {
+        reader?.cancel().catch(() => {})
       }
+      if (id !== siteRequest || media) return
+      if (/^(text\/html|application\/xhtml\+xml)/i.test(type)) {
+        if (!recoverPage('That source is a web page.', url))
+          hint('That source is a web page. Choose another video.')
+        return
+      }
+      if (response.ok) format = info?.format || (info?.hls && 'hls') || extraFormat(response.url)
     } catch {
+      /* Native playback can still work when fetch is disallowed. */
     } finally {
       clearTimeout(timer)
     }
     if (id !== siteRequest || media) return
+  }
+  if (hasPage) {
+    previewTimer = setTimeout(() => {
+      if (id === siteRequest && !media && (video.readyState < 2 || !video.videoWidth))
+        recoverPage('The video did not load in time.')
+    }, 18000)
   }
   hint('Play the video, then tap Share video to choose how to share.')
   loadVideo(url, format)
@@ -251,7 +318,7 @@ async function findVideo() {
   $('findVideo').disabled = false
   hint(
     $('share').hidden
-      ? 'Only seeing a thumbnail? Tap Find video to check a public page or try the address as a video.'
+      ? 'Tap Find video to check the public page and its embedded players.'
       : 'Play the video and share this tab with audio. If playback fails, tap Find video.',
   )
 }
@@ -268,7 +335,7 @@ function showVideoOptions() {
   }
   modal(
     'Check a public page?',
-    'Vave can send this page address to your room server to look for video links. Only use this for public pages without private tokens. No login cookies are sent.',
+    'The room server will check this public address and up to two embedded players for video links. Only use public pages without private tokens. No login cookies are sent.',
     'Check public page',
     () => {
       if (id !== siteRequest || media) return
@@ -281,9 +348,10 @@ function showVideoOptions() {
       sourceTimer = setTimeout(() => offerSources(id, []), 9000)
     },
   )
-  alternative('Try address as video instead', () => {
-    if (id === siteRequest) previewSource(url)
-  })
+  if (navigator.mediaDevices?.getDisplayMedia)
+    alternative('Share a playing tab', () => {
+      if (id === siteRequest && !media) capture()
+    })
 }
 
 function initSiteVideo() {
@@ -318,9 +386,17 @@ function loadPlayerLibrary(name) {
       name,
       new Promise((resolve, reject) => {
         const script = document.createElement('script')
-        script.src = '/' + name + '.js'
+        script.src = (apk ? '' : '/') + name + '.js'
         script.onload = () =>
-          resolve(name === 'dash' ? window.dashjs : name === 'hls' ? window.Hls : window.mpegts)
+          resolve(
+            name === 'vimeo-sdk'
+              ? window.Vimeo
+              : name === 'dash'
+                ? window.dashjs
+                : name === 'hls'
+                  ? window.Hls
+                  : window.mpegts,
+          )
         script.onerror = () => {
           playerLibraries.delete(name)
           reject(Error('Player unavailable'))
@@ -332,6 +408,7 @@ function loadPlayerLibrary(name) {
 }
 
 function sourceFailure() {
+  if (recoverPage('The selected video could not be played.')) return
   $('share').disabled = true
   $('play').hidden = true
   const next =
@@ -386,8 +463,8 @@ async function setVideoSource(url, format, play) {
   // Request CORS permission for WebRTC capture on the sharing device.
   canStreamSource = !!(captureElement && play && !apk && /^https:/.test(url))
   if (canStreamSource) video.crossOrigin = 'anonymous'
-  if (sourceFormat && !apk) return playExtra(url, sourceFormat, play, generation)
-  if (hlsSource && !apk && !video.canPlayType('application/vnd.apple.mpegurl')) {
+  if (sourceFormat) return playExtra(url, sourceFormat, play, generation)
+  if (hlsSource && !video.canPlayType('application/vnd.apple.mpegurl')) {
     video.pause()
     video.removeAttribute('src')
     video.load()
@@ -409,7 +486,7 @@ async function setVideoSource(url, format, play) {
       return
     } catch {
       if (generation !== sourceGeneration) return
-      hint('HLS playback is unavailable. Try a direct MP4 link or share the original tab.')
+      sourceFailure()
       return
     }
   }
