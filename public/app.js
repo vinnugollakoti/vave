@@ -93,6 +93,7 @@ $('leave').onclick = () =>
   })
 function reset(message) {
   clearTimeout(retry)
+  resetVoice()
   const old = ws
   ws = null
   old?.close()
@@ -101,7 +102,6 @@ function reset(message) {
   paired = online = false
   tries = 0
   delete sessionStorage.room
-  resetVoice()
   cleanup()
   outbox.clear()
   $('messages').replaceChildren()
@@ -221,8 +221,8 @@ function receive(m) {
       if (media?.session !== m.media?.session) changeMedia(m.media)
       else if (m.media?.mode === 'url' && !mine()) follow(m.media)
       else if (m.media?.mode === 'netflix') updateNetflixState(m.media)
-      if (Array.isArray(m.voice)) handleVoicePresence(m.voice)
       if (voiceActive) send({ type: 'voice-state', active: true })
+      if (Array.isArray(m.voice)) handleVoicePresence(m.voice)
       break
     case 'voice-presence':
       handleVoicePresence(m.peers)
