@@ -58,8 +58,8 @@ while i<len(xml):
 assert not stack and 'activity' in elements and 'app.vave.Main' in pool
 assert attrs['uses-sdk']['targetSdkVersion']==36
 assert attrs['application']['usesCleartextTraffic']==0
-assert attrs['manifest']['versionCode']==20
-assert pool[attrs['manifest']['versionName']]=='2.0'
+assert attrs['manifest']['versionCode']==30
+assert pool[attrs['manifest']['versionName']]=='3.0'
 assert pool[attrs['service']['name']]=='app.vave.NetflixControls'
 assert pool[attrs['service']['permission']]=='android.permission.BIND_NOTIFICATION_LISTENER_SERVICE'
 assert attrs['service']['exported']==0

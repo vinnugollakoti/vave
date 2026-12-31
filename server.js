@@ -172,6 +172,7 @@ export function connect(ws, resolveVideos = discover) {
         ice: iceServers(),
         paired: room.peers.length === 2,
         browserTransfer: true,
+        voice: room.peers.map((p) => !!p.voice),
       })
       broadcast(room, {
         type: 'presence',
@@ -179,12 +180,24 @@ export function connect(ws, resolveVideos = discover) {
         paired: room.peers.length === 2,
         netflix: room.peers.every((p) => p.netflix),
       })
+      if (room.peers.length === 2) {
+        broadcast(room, { type: 'voice-presence', peers: room.peers.map((p) => !!p.voice) })
+      }
       return
     }
     if (me.ws !== ws || !rooms.has(room.code)) return
     if (m.type === 'leave') return end(room)
     const other = room.peers[1 - me.id]
     if (!other) return
+    if (m.type === 'voice-state' && typeof m.active === 'boolean') {
+      me.voice = m.active
+      return broadcast(room, { type: 'voice-presence', peers: room.peers.map((p) => !!p.voice) })
+    }
+    if (m.type === 'voice-signal' && m.data && typeof m.data === 'object') {
+      if (me.voice && other.voice && other.ws?.readyState === 1)
+        send(other.ws, { type: 'voice-signal', data: m.data })
+      return
+    }
     if (m.type === 'prepare-browser' && Number.isSafeInteger(m.id)) {
       if (room.media || other.ws?.readyState !== 1) return
       me.transfer = { ticket: token(), expires: now + 60000 }
@@ -293,6 +306,10 @@ export function connect(ws, resolveVideos = discover) {
   ws.on('close', () => {
     if (!me || me.ws !== ws || rooms.get(room.code) !== room) return
     me.ws = null
+    if (me.voice) {
+      me.voice = false
+      broadcast(room, { type: 'voice-presence', peers: room.peers.map((p) => !!p.voice) })
+    }
     const media = room.media
     if (media?.mode === 'netflix' && (!media.playing || media.now > Date.now())) {
       pauseNetflix(media, Date.now())
