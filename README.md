@@ -34,7 +34,9 @@ git push origin main
 
 ### 2. Existing Ubuntu server · Deploy the backend and PWA
 
-Connect as `ubuntu` to **13.234.144.150**. Keep the same terminal open for these commands. Skip fresh installation and certificate setup on this server.
+Run each line in the **same Bash session** as `ubuntu` on **13.234.144.150**. Stop on errors. These commands keep Nginx and HTTPS unchanged. Switching containers disconnects both viewers and clears active rooms.
+
+#### A. Pull and check
 
 ```bash
 cd /home/ubuntu/vave
@@ -48,7 +50,17 @@ git switch main
 git pull --ff-only origin main
 ```
 
-Check memory and available disk space. Leave at least 2 GiB free on the filesystem containing `/var` when adding swap.
+```bash
+sudo nginx -t
+```
+
+```bash
+sudo systemctl is-active nginx
+```
+
+```bash
+sudo docker inspect -f '{{.State.Status}}' vave-backend
+```
 
 ```bash
 free -h
@@ -58,19 +70,117 @@ free -h
 df -h /var
 ```
 
-Exit 137 means the process received SIGKILL. Look for a kernel message mentioning a killed npm or Node process at build time. An empty result leaves the cause unconfirmed.
+Expect `active` and `running`. If the container is missing, stop here. This update uses its settings and keeps it for rollback.
+
+#### B. Temporary swap for exit 137
+
+Skip B if the **free** column on the Swap row already shows at least 1 GiB. Otherwise check that `/var` has at least 2 GiB available before proceeding. Only the new temporary file is used.
 
 ```bash
-sudo journalctl -k -b --no-pager --grep='[Oo]ut of memory|[Kk]illed process|oom-kill' -n 15
+swapfile=$(sudo mktemp /var/vave-build-swap.XXXXXXXX)
 ```
-
-Run the low-memory update. If less than 1 GiB of swap is free, this creates 1 GiB of temporary swap under `/var` and attempts to remove it immediately after the build. It leaves existing swap and boot configuration unchanged.
 
 ```bash
-bash deploy.sh low-memory
+sudo dd if=/dev/zero of="$swapfile" bs=1M count=1024 status=progress
 ```
 
-Wait for **Vave is running**. Verify that the container is up and both HTTPS requests return 200.
+```bash
+sudo mkswap "$swapfile"
+```
+
+```bash
+sudo swapon "$swapfile"
+```
+
+```bash
+sudo swapon --show
+```
+
+#### C. Build while the current app keeps running
+
+```bash
+stamp=$(date -u +%Y%m%d-%H%M%S)
+```
+
+```bash
+image="vave-backend:$(git rev-parse --short HEAD)"
+```
+
+```bash
+sudo docker build -t "$image" .
+```
+
+If you ran B, run these two cleanup commands even if the build failed. If `swapoff` fails, leave the file in place and retry when enough memory is free.
+
+```bash
+sudo swapoff "$swapfile"
+```
+
+```bash
+sudo rm -- "$swapfile"
+```
+
+**Only continue after a successful build.** If exit 137 repeats, leave the old container running and check kernel logs with `sudo journalctl -k -b --no-pager --grep='[Oo]ut of memory|[Kk]illed process|oom-kill' -n 15`.
+
+#### D. Prepare the replacement
+
+Copy the existing TURN and Android settings into a private temporary file. The new container stays stopped until E. Remove the temporary file once Docker has read it.
+
+```bash
+set -o pipefail
+```
+
+```bash
+envfile=$(mktemp)
+```
+
+```bash
+sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' vave-backend | sed -nE '/^(TURN_URL|TURN_SECRET|ALLOW_APK)=/p' > "$envfile"
+```
+
+```bash
+sudo docker create --name "vave-next-$stamp" --restart unless-stopped -p 127.0.0.1:3000:3000 --env-file "$envfile" -e NODE_ENV=production "$image"
+```
+
+```bash
+rm -- "$envfile"
+```
+
+#### E. Switch containers
+
+The old container remains available as a stopped backup. Run these lines together in sequence to minimize downtime.
+
+```bash
+backup="vave-backend-backup-$stamp"
+```
+
+```bash
+sudo docker rename vave-backend "$backup"
+```
+
+```bash
+sudo docker update --restart=no "$backup"
+```
+
+```bash
+sudo docker stop "$backup"
+```
+
+```bash
+sudo docker rename "vave-next-$stamp" vave-backend
+```
+
+```bash
+sudo docker start vave-backend
+```
+
+#### F. Verify
+
+The local check retries while Node starts. Expect the container to show `Up` and both HTTPS checks to return HTTP 200.
+
+```bash
+curl -fsS --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/browser.js
+```
 
 ```bash
 sudo docker ps --filter name=vave-backend
@@ -84,34 +194,7 @@ curl -fsSI https://13.234.144.150/
 curl -fsSI https://13.234.144.150/browser.js
 ```
 
-Close all Vave windows and reopen [Vave](https://13.234.144.150/). Create a room and join from a second device.
-
-<details>
-<summary>If the build still fails or temporary swap stays active</summary>
-
-If the script reports a swap cleanup failure, check active swap files.
-
-```bash
-sudo swapon --show
-```
-
-Only for the exact temporary file reported by this run, paste its full path at the prompt. Wait until memory is available before disabling swap.
-
-```bash
-read -r -p "Temporary swap path: " swapfile
-```
-
-```bash
-[[ "$swapfile" =~ ^/var/vave-build-swap\.[[:alnum:]]{8}$ ]] && sudo swapoff "$swapfile" && sudo rm -- "$swapfile"
-```
-
-If repeated builds still show out-of-memory kills, use an instance with more RAM or build the image on a larger machine. If the kernel logs show no memory kill, inspect the Docker service logs before retrying.
-
-```bash
-sudo journalctl -u docker -n 50 --no-pager
-```
-
-</details>
+Close all Vave windows, reopen [Vave](https://13.234.144.150/) and test a room with a second device. If the local check succeeds but HTTPS fails, check Nginx and the certificate first.
 
 <details>
 <summary>Optional · Check the live app from your Mac</summary>
@@ -135,40 +218,48 @@ Look for `PASS` on each check. The test creates and closes a temporary room.
 <details>
 <summary>Only if something goes wrong · AWS Ubuntu</summary>
 
-The script updates the existing `vave-backend` Docker container behind Nginx. It preserves TURN and Android settings and leaves HTTPS unchanged. If startup checks fail, it tries to restore the previous version automatically.
-
-**If you saw a connection reset or a rollback**, check the current server first. A response of `200 OK` means the homepage is responding. If it works, leave it running. A second rollback could take you back another version.
+Manual deployment requires manual rollback. First check the container names and logs.
 
 ```bash
-curl -I https://13.234.144.150/
+sudo docker ps -a --filter name=vave
 ```
-
-**Check which container is running.** The active container should be named `vave-backend` and show `Up`.
-
-```bash
-sudo docker ps -a --filter name=vave-backend
-```
-
-**Read the latest failed container’s logs** if the list shows a `vave-backend-failed-` container. These logs can show an application crash even after the old version is back.
-
-```bash
-sudo docker logs --tail 40 "$(sudo docker ps -a --filter name=vave-backend-failed- --format '{{.Names}}' | head -n 1)"
-```
-
-**Read the current container’s logs.**
 
 ```bash
 sudo docker logs --tail 80 vave-backend
 ```
 
-**Undo the last successful update only if needed.** Skip this if you already saw `Previous version restored`. Rollback cannot recover closed rooms.
+Only run the following after E renamed the replacement to `vave-backend` and it failed. Use the same shell and verify that the printed backup name matches the stopped original. If the replacement rename failed and there is no container named `vave-backend`, skip the three commands that update, stop and rename the failed replacement.
 
 ```bash
-cd ~/vave
+echo "$backup"
 ```
 
 ```bash
-bash deploy.sh rollback
+sudo docker update --restart=no vave-backend
+```
+
+```bash
+sudo docker stop vave-backend
+```
+
+```bash
+sudo docker rename vave-backend "vave-backend-failed-$stamp"
+```
+
+```bash
+sudo docker rename "$backup" vave-backend
+```
+
+```bash
+sudo docker update --restart=unless-stopped vave-backend
+```
+
+```bash
+sudo docker start vave-backend
+```
+
+```bash
+curl -fsSI --retry 15 --retry-all-errors --retry-delay 1 https://13.234.144.150/
 ```
 
 </details>

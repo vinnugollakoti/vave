@@ -812,7 +812,11 @@ try {
   await mobile.click('#endNetflix')
   await web.waitForSelector('#chrome')
   await mobile.click('#chrome')
-  assert.ok(await mobile.evaluate(() => commands.includes('Chttps://www.google.com/')))
+  assert.ok(
+    await mobile.evaluate(
+      () => commands.includes('Uhttps://www.google.com/') && !commands.some((c) => c.startsWith('C')),
+    ),
+  )
   await mobile.evaluate((url) => receiveBrowserLink(url), fixture + '/dynamic')
   assert.equal(await mobile.innerText('#confirm'), 'Open page')
   await mobile.click('#confirm')
@@ -820,16 +824,23 @@ try {
   await mobile.click('#back')
   await mobile.click('#chrome')
   assert.ok(await mobile.isDisabled('#share'))
-  assert.ok(await mobile.evaluate(() => commands.includes('Chttps://www.google.com/')))
-  await mobile.evaluate(() => chromeUnavailable())
-  assert.ok(await mobile.evaluate(() => commands.includes('Uhttps://www.google.com/')))
   assert.ok(
     await mobile.evaluate(
       () =>
+        commands.includes('Uhttps://www.google.com/') &&
+        !commands.some((c) => c.startsWith('C')) &&
         commands.indexOf('F1') >= 0 &&
         commands.indexOf('F1') < commands.indexOf('Uhttps://www.google.com/'),
     ),
   )
+  await mobile.evaluate(() =>
+    vaveNativeMedia([{ url: 'https://video.example.test/playlist.m3u8', format: 'hls' }]),
+  )
+  assert.ok(await mobile.isVisible('#siteTools'))
+  assert.equal(await mobile.innerText('#findVideo'), 'Videos (1)')
+  assert.ok(await mobile.isHidden('#openSite'))
+  await mobile.click('#findVideo')
+  assert.equal(await mobile.locator('#sourceList button').count(), 1)
   await mobile.click('#adFilter')
   assert.ok(await mobile.evaluate(() => commands.includes('F0')))
   await mobile.click('#adFilter')
@@ -837,7 +848,7 @@ try {
   await playerHost.route(fixture + '/framed', (route) =>
     route.fulfill({
       contentType: 'text/html',
-      body: '<iframe allowfullscreen src="https://cdn.example.test/embed/123" width="330" height="200"></iframe>',
+      body: '<iframe allowfullscreen src="https://cdn.example.test/embed/123" width="330" height="200"></iframe><iframe allowfullscreen src="https://doubleclick.net/ad" width="170" height="95"></iframe><iframe allowfullscreen src="https://tracker.example.test/player" width="180" height="100"></iframe>',
     }),
   )
   await playerHost.route('https://cdn.example.test/**', (route) =>
@@ -959,12 +970,14 @@ try {
   await ctx.route('https://www.google.com/', (route) =>
     route.fulfill({ contentType: 'text/html', body: 'Search' }),
   )
-  const launched = ctx.waitForEvent('page')
+  let externalTab = false
+  const onExternal = () => (externalTab = true)
+  ctx.on('page', onExternal)
   await webHost.click('#chrome')
-  const tab = await launched
-  await tab.waitForURL('https://www.google.com/')
-  assert.equal(await tab.evaluate(() => window.opener), null)
-  await tab.close()
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  ctx.off('page', onExternal)
+  assert.equal(externalTab, false)
+  assert.ok(await webHost.isVisible('#startPage'))
   await shot(webHost, 'browser-home')
   const sharedPage = await ctx.newPage()
   await sharedPage.goto('https://13.234.144.150/#website=' + encodeURIComponent(fixture + '/dynamic'))

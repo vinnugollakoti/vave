@@ -26,9 +26,12 @@ function chromeUnavailable() {
   }
 }
 function beginBrowsing() {
+  if (pendingPage) {
+    newTab()
+    return reviewPage()
+  }
+  if (apk) return navigate(googleHome)
   newTab()
-  if (pendingPage) return reviewPage()
-  if (apk || installedAndroid()) openChrome()
 }
 function reviewPage() {
   if (!pendingPage || media || dialog.open || !online) return
@@ -61,13 +64,17 @@ function receiveBrowserLink(value) {
   if (!page || isNetflixSite(page) || new URL(page).origin === location.origin)
     return toast('Choose a public HTTPS website or video link.')
   pendingPage = page
-  if (online && !media && !dialog.open && !nativeUrl) reviewPage()
+  if (online && !media && !dialog.open) reviewPage()
   else toast('Link received. Tap Chrome in your room to review it.')
 }
 function initBrowser() {
   $('chrome').onclick = beginBrowsing
   $('useAndroid').onclick = requestAndroidBrowser
-  $('browseWeb').onclick = () => openChrome()
+  $('browseWeb').onclick = () => {
+    if (apk) return navigate(googleHome)
+    $('url').focus()
+    hint('Enter an HTTPS website or video address above, or use Search videos.')
+  }
   $('searchClips').onclick = () => {
     const term = $('url').value.trim()
     if (!term) {
@@ -78,12 +85,10 @@ function initBrowser() {
   }
   $('siteHome').onclick = () => newTab()
   $('browserTip').textContent = apk
-    ? 'In Chrome, tap the video icon or choose Play in Vave from the menu.'
-    : installedAndroid()
-      ? 'In Chrome, use Share → Vave to bring a page back to your room.'
-      : navigator.mediaDevices?.getDisplayMedia
-        ? 'Play a video in another tab, then use Share tab here and include audio.'
-        : 'Open a website above. For pages that need their own player, use the website’s Share menu to copy its video link.'
+    ? 'Browse right inside Vave. Play any video and tap Share video, or choose from detected Videos.'
+    : navigator.mediaDevices?.getDisplayMedia
+      ? 'Enter a website or video address above. Sites that block embedding can still be shared with Share tab and audio.'
+      : 'Enter a website or video address above. For sites that block embedding, use a public video link or the Vave Android app.'
   if (apk) return
   if ('BroadcastChannel' in window) {
     browserShares = new BroadcastChannel('vave-browser-share')
