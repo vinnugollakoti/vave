@@ -73,7 +73,7 @@ if ! docker_cmd container inspect "$name" >/dev/null 2>&1; then
   echo "Starting the first Vave container…"
   docker_cmd run -d --name "$name" --restart unless-stopped \
     -p 127.0.0.1:3000:3000 -e NODE_ENV=production "$image"
-  check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js
+  check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js /dash.js /mpegts.js
   echo "Vave is running. Open https://13.234.144.150/"
   exit 0
 fi
@@ -102,7 +102,7 @@ docker_cmd update --restart=no "$backup"
 docker_cmd stop "$backup"
 docker_cmd run -d --name "$name" --restart unless-stopped \
   -p 127.0.0.1:3000:3000 --env-file "$envfile" -e NODE_ENV=production "$image"
-check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js
+check_server / /app.js /netflix.js /party-controls.js /site-video.js /video-data.js /hls.js /dash.js /mpegts.js
 printf '%s\n' "$backup" > "$saved"
 switched=false
 echo "Vave is running. Open https://13.234.144.150/"

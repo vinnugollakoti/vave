@@ -55,7 +55,15 @@ try {
   assert.equal(response.status, 200)
   assert.match(await response.text(), /<title>Vave/i)
   console.log('PASS Vave homepage', origin)
-  for (const path of ['/site-video.js', '/video-data.js', '/hls.js', '/netflix.js', '/party-controls.js']) {
+  for (const path of [
+    '/site-video.js',
+    '/video-data.js',
+    '/hls.js',
+    '/dash.js',
+    '/mpegts.js',
+    '/netflix.js',
+    '/party-controls.js',
+  ]) {
     const asset = await fetch(origin + path, {
       method: 'HEAD',
       signal: AbortSignal.timeout(8000),
@@ -101,10 +109,14 @@ try {
   const party = (await wait(b, 'media')).media
   assert.equal(party.mode, 'netflix')
   const ready = { session: party.session, action: 'ready', value: true }
+  // Both sockets receive each broadcast. Consume the first update on
+  // both before checking the countdown, even when one socket is slower.
+  const firstReady = Promise.all([wait(a, 'netflix-state'), wait(b, 'netflix-state')])
   send(a, 'netflix', ready)
-  assert.deepEqual((await wait(b, 'netflix-state')).media.ready, [true, false])
+  for (const state of await firstReady) assert.deepEqual(state.media.ready, [true, false])
+  const countdown = Promise.all([wait(a, 'netflix-state'), wait(b, 'netflix-state')])
   send(b, 'netflix', ready)
-  assert.equal((await wait(a, 'netflix-state')).media.playing, true)
+  for (const state of await countdown) assert.equal(state.media.playing, true)
   send(a, 'stop', { session: party.session })
   assert.equal((await wait(b, 'media')).media, null)
   console.log('PASS Netflix invitation and shared countdown')

@@ -490,7 +490,10 @@ function navigate(url) {
   const yt = youtubeVideo(url)
   if (yt) return openYoutube(yt)
   if (url === '/sample.mp4') return loadVideo(url)
-  if (/\.(mp4|webm|m4v|ogv|ogg|mov|m3u8)$/i.test(new URL(url).pathname))
+  if (
+    extraFormat(url) ||
+    /\.(mp4|webm|m4v|ogv|ogg|mov|m3u8|mkv|3gp|3g2|avi|mpg|mpeg|f4v)$/i.test(new URL(url).pathname)
+  )
     return apk ? loadVideo(url) : previewSource(url)
   browse(url)
 }
@@ -503,10 +506,10 @@ function player() {
   $('label').hidden = !media
   $('label').textContent = mine() ? 'Sharing' : 'Watching together'
 }
-function loadVideo(url, hls = false) {
+function loadVideo(url, format) {
   preview = url
   player()
-  setVideoSource(url === '/sample.mp4' && apk ? 'sample.mp4' : url, hls, true)
+  setVideoSource(url === '/sample.mp4' && apk ? 'sample.mp4' : url, format, true)
 }
 function browse(url) {
   video.hidden = true
@@ -545,7 +548,13 @@ video.onplaying = () => {
 }
 video.onerror = () => {
   if (!media && !youtube && preview) $('share').disabled = true
-  if (canStreamSource && !hlsPlayer && preview && (!media || (mine() && media.mode === 'url'))) {
+  if (
+    canStreamSource &&
+    !hlsPlayer &&
+    !extraPlayer &&
+    preview &&
+    (!media || (mine() && media.mode === 'url'))
+  ) {
     // Ordinary playback may be allowed even when capture is denied.
     canStreamSource = false
     video.removeAttribute('crossorigin')
@@ -553,8 +562,8 @@ video.onerror = () => {
     video.play().catch(playError)
     return
   }
-  if (sitePage && !media) {
-    hint('This source did not play. Try another video source or open the original site.')
+  if (!apk && !youtube && (preview || media?.mode === 'url')) {
+    sourceFailure()
   } else if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
 }
 function cleanup() {
@@ -726,14 +735,18 @@ function changeMedia(next) {
     }
     if (mine()) {
       if (!preview) {
-        loadVideo(media.url, media.hls)
+        loadVideo(media.url, media.format || (media.hls && 'hls'))
         video.currentTime = media.at
         if (!media.playing) video.pause()
       }
       sync()
     } else {
       video.controls = false
-      setVideoSource(apk && media.url === '/sample.mp4' ? 'sample.mp4' : media.url, media.hls, false)
+      setVideoSource(
+        apk && media.url === '/sample.mp4' ? 'sample.mp4' : media.url,
+        media.format || (media.hls && 'hls'),
+        false,
+      )
       follow(media)
     }
   } else if (mine()) {
