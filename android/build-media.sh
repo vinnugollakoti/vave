@@ -21,6 +21,6 @@ if ! verified "$cache/r8.jar" "$compiler"; then
   verified "$stage/r8.jar" "$compiler"
   mv "$stage/r8.jar" "$cache/r8.jar"
 fi
-javac --release 8 -cp "$cache/android.jar" -d "$stage/classes" android/NetflixControls.java android/BrowserTab.java android/PageBrowser.java
+javac --release 8 -cp "$cache/android.jar" -d "$stage/classes" android/NetflixControls.java android/BrowserTab.java android/PageBrowser.java android/VoicePermissions.java
 java -cp "$cache/r8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$cache/android.jar" \
   --output "$stage" "$stage"/classes/app/vave/*.class

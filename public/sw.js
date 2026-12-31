@@ -1,5 +1,5 @@
 importScripts('/ad-filter.js', '/netflix.js')
-const version = 'vave-2.0'
+const version = 'vave-3.0'
 const preferenceCache = 'settings-vave'
 const disabledKey = '/.filter-disabled'
 self.addEventListener('message', (event) => {
@@ -17,6 +17,7 @@ const shell = [
   '/app.js',
   '/browser.js',
   '/vimeo.js',
+  '/voice.js',
   '/site-video.js',
   '/netflix.js',
   '/party-controls.js',

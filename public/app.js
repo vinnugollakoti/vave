@@ -77,12 +77,12 @@ function settings() {
 }
 $('helpBtn').onclick = () =>
   modal(
-    'How it works · v2.0',
+    'How it works · v3.0',
     '1. Create a room and send your six-character code to one friend.\n\n2. Tap Chrome. ' +
       (apk
         ? 'Browse right inside Vave. Play any video and tap Share video, or pick a detected stream from Videos.'
         : 'Enter a website or video address inside Vave, or search videos. Sites that block embedding can still be shared with Share tab on supported browsers.') +
-      '\n\n3. On supported browsers, Share tab lets you choose a tab with audio. Some sites block embedding or capture.\n\n4. For Netflix, invite your friend with a title link. Each viewer plays it in Netflix. Link a supported player or follow the shared timer. Both people can control the room.\n\nLeaving ends the room and clears the chat for both people.',
+      '\n\n3. Tap Voice in the chat bar to talk while watching together — video volume stays untouched, and you can mute anytime.\n\n4. For Netflix, invite your friend with a title link. Each viewer plays it in Netflix. Link a supported player or follow the shared timer. Both people can control the room.\n\nLeaving ends the room and clears the chat for both people.',
     apk ? 'Server settings' : 'Got it',
     apk ? settings : null,
   )
@@ -101,6 +101,7 @@ function reset(message) {
   paired = online = false
   tries = 0
   delete sessionStorage.room
+  resetVoice()
   cleanup()
   outbox.clear()
   $('messages').replaceChildren()
@@ -220,6 +221,14 @@ function receive(m) {
       if (media?.session !== m.media?.session) changeMedia(m.media)
       else if (m.media?.mode === 'url' && !mine()) follow(m.media)
       else if (m.media?.mode === 'netflix') updateNetflixState(m.media)
+      if (Array.isArray(m.voice)) handleVoicePresence(m.voice)
+      if (voiceActive) send({ type: 'voice-state', active: true })
+      break
+    case 'voice-presence':
+      handleVoicePresence(m.peers)
+      break
+    case 'voice-signal':
+      handleVoiceSignal(m.data)
       break
     case 'presence':
       paired = m.paired
@@ -1470,6 +1479,7 @@ if (apk) new ResizeObserver(nativeResize).observe($('screen'))
 initSiteVideo()
 initNetflix()
 initBrowser()
+initVoice()
 updateAdFilter()
 draw()
 if (session) openSocket()

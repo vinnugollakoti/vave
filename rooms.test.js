@@ -261,3 +261,22 @@ test('expired browser transfers and transfers during playback fail closed', () =
   assert.ok(rooms.get(code).media)
   a.send('leave')
 })
+
+test('voice signaling runs independently of video playback and clears on disconnect', () => {
+  const { a, b } = pair()
+  a.send('voice-state', { active: true })
+  assert.deepEqual(a.last('voice-presence').peers, [true, false])
+  assert.deepEqual(b.last('voice-presence').peers, [true, false])
+  // Signals are ignored until both peers join voice.
+  a.send('voice-signal', { data: { offer: { type: 'offer', sdp: 'v=0' } } })
+  assert.equal(b.last('voice-signal'), undefined)
+  b.send('voice-state', { active: true })
+  assert.deepEqual(a.last('voice-presence').peers, [true, true])
+  a.send('voice-signal', { data: { offer: { type: 'offer', sdp: 'v=0' } } })
+  assert.deepEqual(b.last('voice-signal').data, { offer: { type: 'offer', sdp: 'v=0' } })
+  b.send('voice-signal', { data: { answer: { type: 'answer', sdp: 'v=0' } } })
+  assert.deepEqual(a.last('voice-signal').data, { answer: { type: 'answer', sdp: 'v=0' } })
+  b.close()
+  assert.deepEqual(a.last('voice-presence').peers, [true, false])
+  a.send('leave')
+})

@@ -20,6 +20,7 @@
     <script defer src="party-controls.js"></script>
     <script defer src="browser.js"></script>
     <script defer src="vimeo.js"></script>
+    <script defer src="voice.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
@@ -50,7 +51,7 @@
     </svg>
     <header>
       <div class="logo">
-        <svg><use href="#wave" /></svg>Vave<span class="version">v2.0</span>
+        <svg><use href="#wave" /></svg>Vave<span class="version">v3.0</span>
       </div>
       <small id="status" role="status"></small>
       <button class="round" id="helpBtn" aria-label="How it works">
@@ -165,7 +166,7 @@
         </div>
       </section>
       <footer>
-        <svg><use href="#lock" /></svg>Private room · Just the two of you · v2.0
+        <svg><use href="#lock" /></svg>Private room · Just the two of you · v3.0
       </footer>
     </main>
     <main id="room" hidden>
@@ -241,6 +242,20 @@
                 <path class="filterOff" d="m9 9 6 6m0-6-6 6" />
               </svg>
             </button>
+            <button
+              id="voiceMuteMini"
+              type="button"
+              aria-label="Mute microphone"
+              aria-pressed="false"
+              title="Mute microphone"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8" />
+                <path class="micOff" d="m4 4 16 16" />
+              </svg>
+            </button>
           </div>
           <div id="hint" role="status" hidden></div>
           <div id="siteTools" hidden>
@@ -284,7 +299,28 @@
         </div>
       </div>
       <section id="chat">
-        <h2>Chat <small id="people"></small></h2>
+        <h2>
+          <span>Chat</span>
+          <span class="chatMeta">
+            <button id="voiceBtn" type="button" aria-pressed="false">Voice</button>
+            <button
+              id="voiceMute"
+              type="button"
+              aria-label="Mute microphone"
+              aria-pressed="false"
+              title="Mute microphone"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8" />
+                <path class="micOff" d="m4 4 16 16" />
+              </svg>
+            </button>
+            <small id="people"></small>
+          </span>
+        </h2>
+        <audio id="voiceAudio" autoplay playsinline hidden></audio>
         <div id="messages" role="log" aria-label="Chat messages"></div>
         <form id="compose" class="field">
           <input
