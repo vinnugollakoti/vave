@@ -697,6 +697,41 @@ $('share').onclick = () => {
     }
     return nativeShare()
   }
+  if (!apk && sitePage && !preview) {
+    const frame = $('screen').querySelector('iframe')
+    if (frame && captureElement) {
+      try {
+        const inner = frame.contentDocument?.querySelector('video')
+        if (inner && !inner.paused && !inner.ended && !inner.mediaKeys) {
+          const captured = captureElement.call(inner)
+          if (captured.getVideoTracks().length && captured.getAudioTracks().length)
+            return startLive(captured, true)
+          captured.getTracks().forEach((t) => t.stop())
+        }
+      } catch {}
+    }
+    if (pageSources.length) {
+      modal(
+        'Share only the video?',
+        'Vave found direct video source(s) on this page. Pick one to stream just the video instead of capturing the whole website.',
+        'Choose video',
+        () => {
+          if (!$('sourceList').children.length) offerSources(siteRequest, pageSources)
+          $('sourceList').scrollIntoView?.({ block: 'nearest' })
+        },
+      )
+      alternative('Share website area', () => capture(true))
+      return
+    }
+    modal(
+      'This site hides its video player',
+      'Cross-origin websites don’t expose their inner video element to a web page, so screen capture shares the entire visible website area instead of just the video.\n\nTry Find video first to look for a direct video-only stream.',
+      'Find video',
+      () => showVideoOptions(),
+    )
+    alternative('Share website area', () => capture(true))
+    return
+  }
   capture(true)
 }
 $('capture').onclick = () => capture()
@@ -766,6 +801,7 @@ function changeMedia(next) {
   if (!youtube || media.mode === 'live') hint()
   if (dialog.open && !mine()) dialog.close()
   $('siteTools').hidden = true
+  placeShareButton()
   cancelDiscovery()
   browsing(false)
   keepAwake()
@@ -951,6 +987,7 @@ function nativeOpen(url) {
   lastMediaCheck = Date.now()
   $('openSite').hidden = true
   $('siteTools').hidden = true
+  placeShareButton()
   nativeResize()
   commands.push(browserFilterCommand(url), 'U' + url)
 }
@@ -969,10 +1006,12 @@ function refreshNativeSources() {
   pageSources = merged
   if (!merged.length) {
     $('siteTools').hidden = true
+    placeShareButton()
     $('sourceList').replaceChildren()
     return
   }
   $('siteTools').hidden = false
+  placeShareButton()
   $('openSite').hidden = true
   $('siteHome').hidden = false
   $('findVideo').textContent = 'Videos (' + merged.length + ')'
