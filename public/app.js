@@ -558,8 +558,11 @@ function playError(e) {
   if (e.name === 'NotAllowedError') {
     $('play').hidden = false
     $('sound').hidden = true
-  } else if (e.name !== 'AbortError' && !sitePage)
-    toast('Playback failed. Check the address or try another source.')
+  } else if (e.name !== 'AbortError') {
+    const msg = 'Playback failed: ' + (e?.message || e?.name || 'check the address or try another source') + '.'
+    hint(msg)
+    toast(msg)
+  }
 }
 $('sound').onclick = () => {
   video.muted = !video.muted
@@ -596,8 +599,12 @@ video.onerror = () => {
     return
   }
   if (!youtube && !vimeo && (preview || media?.mode === 'url')) {
-    sourceFailure()
-  } else if (video.hasAttribute('src')) toast('Unable to play this source. Try another link.')
+    sourceFailure(mediaErrorText(video.error) || 'Could not play this video.')
+  } else if (video.hasAttribute('src')) {
+    const msg = mediaErrorText(video.error) || 'Unable to play this source. Try another link.'
+    hint(msg)
+    toast(msg)
+  }
 }
 function cleanup() {
   $('openPlayer').hidden = true

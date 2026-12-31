@@ -105,16 +105,62 @@ export function embeddedSource(raw, base) {
   } catch {}
 }
 
-// Parse only literal JSON in known player initializers. Never run script
-// bodies, load remote scripts or interpret expressions inside them.
+// Parse only literal JSON in known player initializers and direct HTTPS
+// media URLs in inline scripts. Never run script bodies or remote scripts.
 export function readPlayerSetup(text, add, embed) {
   const value = text.trim().replace(/;\s*$/, '')
-  const prefix =
-    /^(?:jwplayer\([^()]{0,160}\)\.setup|(?:new\s+)?(?:videojs|Plyr)\(\s*['"][^'"]{1,160}['"]\s*,)\s*/.exec(
-      value,
-    )
-  if (!prefix || !value.endsWith(')')) return
-  let json = value.slice(prefix[0].length, -1).trim()
-  if (json.startsWith('(')) json = json.slice(1).trim()
-  readVideoData(json, add, embed)
+  const callRe =
+    /(?:jwplayer\([^()]{0,160}\)\.setup|(?:new\s+)?(?:videojs|Plyr)\(\s*['"][^'"]{1,160}['"]\s*,)\s*/g
+  let match
+  while ((match = callRe.exec(value))) {
+    let start = match.index + match[0].length
+    if (value[start] === '(') start++
+    if (value[start] !== '{') continue
+    let depth = 0,
+      inStr = null,
+      escape = false
+    for (let i = start; i < value.length && i - start < 32768; i++) {
+      const ch = value[i]
+      if (escape) {
+        escape = false
+        continue
+      }
+      if (inStr) {
+        if (ch === '\\') escape = true
+        else if (ch === inStr) inStr = null
+        continue
+      }
+      if (ch === '"' || ch === "'") inStr = ch
+      else if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) {
+          readVideoData(value.slice(start, i + 1), add, embed)
+          break
+        }
+      }
+    }
+  }
+  const normalized = value.replace(/\\\//g, '/')
+  const mediaRe =
+    /https:\/\/[^\s"'<>\\`()[\]{}]+?\.(?:m3u8|mpd|mp4|webm|mov|m4v|ogv|flv|m2ts|mts)(?:\?[^\s"'<>\\`()[\]{}]*)?(?=["'`\s<>,;)]|$)/gi
+  const seen = new Set()
+  let urlMatch
+  while ((urlMatch = mediaRe.exec(normalized)) && seen.size < 6) {
+    const url = urlMatch[0]
+    if (seen.has(url) || /doubleclick|googlesyndication|adserver|sprite|thumb(?:nail)?|poster/i.test(url))
+      continue
+    seen.add(url)
+    const path = url.split(/[?#]/)[0].toLowerCase()
+    const mime = path.endsWith('.m3u8')
+      ? 'application/vnd.apple.mpegurl'
+      : path.endsWith('.mpd')
+        ? 'application/dash+xml'
+        : path.endsWith('.flv')
+          ? 'video/x-flv'
+          : /\.(?:m2ts|mts)$/.test(path)
+            ? 'video/mp2t'
+            : ''
+    add(url, mime)
+  }
 }

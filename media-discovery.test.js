@@ -194,3 +194,15 @@ test('embedded providers are recognized without visiting them or following unrel
     ],
   )
 })
+test('finds inline script player setups and escaped HTTPS stream URLs without running JS', () => {
+  const html = `<script>
+    const ready = true;
+    hls.loadSource("https:\\/\\/cdn.example.test\\/live\\/master.m3u8?exp=1");
+    jwplayer("main").setup({"sources":[{"file":"https://cdn.example.test/clip.mp4"}]});
+    const thumb = "https://cdn.example.test/poster-thumb.mp4";
+  </script>`
+  assert.deepEqual(publishedVideos(html, page), [
+    { url: 'https://cdn.example.test/clip.mp4', hls: false },
+    { url: 'https://cdn.example.test/live/master.m3u8?exp=1', hls: true },
+  ])
+})

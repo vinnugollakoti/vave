@@ -184,16 +184,12 @@ function offerSources(id, sources) {
   for (const [url, format] of links) {
     const source = new URL(url)
     const button = document.createElement('button')
+    const typeLabel = formatLabel(url, format)
     button.textContent =
       ++index +
       '. ' +
-      (youtubeVideo(url)
-        ? 'YouTube · '
-        : vimeoLink(url)
-          ? 'Vimeo · '
-          : format
-            ? format.toUpperCase() + ' · '
-            : '') +
+      typeLabel +
+      ' · ' +
       source.hostname +
       ' / ' +
       (source.pathname.split('/').pop() || 'Video')
@@ -273,7 +269,15 @@ async function previewSource(url, format) {
           hint('That source is a web page. Choose another video.')
         return
       }
-      if (response.ok) format = info?.format || (info?.hls && 'hls') || extraFormat(response.url)
+      if (!response.ok) {
+        const msg = 'Video request failed (HTTP ' + response.status + ').'
+        if (!recoverPage(msg, url)) {
+          hint(msg)
+          toast(msg)
+        }
+        return
+      }
+      format = info?.format || (info?.hls && 'hls') || extraFormat(response.url)
     } catch {
       /* Native playback can still work when fetch is disallowed. */
     } finally {
@@ -412,8 +416,31 @@ function loadPlayerLibrary(name) {
   return playerLibraries.get(name)
 }
 
-function sourceFailure() {
-  if (recoverPage('The selected video could not be played.')) return
+function formatLabel(url, format) {
+  if (youtubeVideo(url)) return 'YouTube'
+  if (vimeoLink(url)) return 'Vimeo'
+  if (format) return format.toUpperCase()
+  const ext = /\.([a-z0-9]{2,5})$/i.exec(url.split(/[?#]/)[0])?.[1]?.toUpperCase()
+  if (ext && /^(MP4|WEBM|M4V|OGV|OGG|MOV|MKV|3GP|3G2|AVI|MPG|MPEG|F4V|TS|M2TS|MTS|FLV|MPD|M3U8)$/.test(ext))
+    return ext === 'M3U8' ? 'HLS' : ext === 'MPD' ? 'DASH' : ext
+  return 'Video'
+}
+function mediaErrorText(err) {
+  if (!err) return ''
+  const labels = {
+    1: 'Playback aborted.',
+    2: 'Network error while loading the video (check connection or site access).',
+    3: 'Decode error (corrupted stream or unsupported codec).',
+    4: 'Video format not supported, link expired, or blocked by the site.',
+  }
+  const base = labels[err.code] || 'Video playback error.'
+  return err.message ? base + ' (' + err.message + ')' : base
+}
+function sourceFailure(reason = 'The selected video could not be played.') {
+  if (recoverPage(reason)) {
+    toast(reason)
+    return
+  }
   $('share').disabled = true
   $('play').hidden = true
   const next =
@@ -421,18 +448,19 @@ function sourceFailure() {
       ? 'Tap Videos for another source.'
       : navigator.mediaDevices?.getDisplayMedia
         ? 'Play it on the original site and use Share tab with audio.'
-        : 'Try a public MP4 or use Share tab in desktop Chrome.'
-  hint('The site may restrict access or this device may lack the codec. ' + next)
+        : 'Try another public video link.'
+  hint(reason + ' ' + next)
+  toast(reason)
 }
 
 async function playExtra(url, format, play, generation) {
   video.pause()
   video.removeAttribute('src')
   video.load()
-  const fail = () => {
+  const fail = (reason) => {
     if (generation !== sourceGeneration) return
     releaseSource()
-    sourceFailure()
+    sourceFailure(reason || 'Could not play ' + format.toUpperCase() + ' stream.')
   }
   try {
     const library = await loadPlayerLibrary(format === 'dash' ? 'dash' : 'mpegts')
@@ -440,7 +468,10 @@ async function playExtra(url, format, play, generation) {
     if (format === 'dash') {
       const player = library.MediaPlayer().create()
       extraPlayer = { destroy: () => player.destroy() }
-      player.on(library.MediaPlayer.events.ERROR, fail)
+      player.on(library.MediaPlayer.events.ERROR, (e) => {
+        const msg = e?.error?.message || e?.error?.code || e?.type || 'unknown error'
+        fail('DASH playback error: ' + msg + '.')
+      })
       player.on(library.MediaPlayer.events.STREAM_INITIALIZED, () => {
         if (generation === sourceGeneration && play && video.paused) video.play().catch(playError)
       })
@@ -448,13 +479,17 @@ async function playExtra(url, format, play, generation) {
     } else {
       const player = library.createPlayer({ type: format, url }, { enableWorker: false })
       extraPlayer = player
-      player.on(library.Events.ERROR, fail)
+      player.on(library.Events.ERROR, (type, detail, info) => {
+        const code = info?.code ? ' HTTP ' + info.code : ''
+        const text = [type, detail].filter(Boolean).join(' / ') || 'unknown error'
+        fail(format.toUpperCase() + ' playback error: ' + text + code + '.')
+      })
       player.attachMediaElement(video)
       player.load()
       if (play) video.play().catch(playError)
     }
-  } catch {
-    fail()
+  } catch (e) {
+    fail(format.toUpperCase() + ' player failed to load: ' + (e?.message || 'unavailable') + '.')
   }
 }
 
@@ -476,12 +511,14 @@ async function setVideoSource(url, format, play) {
     try {
       const Hls = await loadPlayerLibrary('hls')
       if (generation !== sourceGeneration) return
-      if (!Hls.isSupported()) throw Error()
+      if (!Hls.isSupported()) throw Error('HLS playback is not supported on this device')
       const player = (hlsPlayer = new Hls({ maxBufferLength: 20 }))
       player.on(Hls.Events.ERROR, (_, error) => {
         if (!error.fatal || player !== hlsPlayer) return
+        const status = error.response?.code ? ' HTTP ' + error.response.code : ''
+        const detail = [error.type, error.details].filter(Boolean).join(' / ') || 'unknown error'
         releaseSource()
-        sourceFailure()
+        sourceFailure('HLS playback error: ' + detail + status + '.')
       })
       player.on(Hls.Events.MANIFEST_PARSED, () => {
         if (player === hlsPlayer && play) video.play().catch(playError)
@@ -489,9 +526,9 @@ async function setVideoSource(url, format, play) {
       player.loadSource(url)
       player.attachMedia(video)
       return
-    } catch {
+    } catch (e) {
       if (generation !== sourceGeneration) return
-      sourceFailure()
+      sourceFailure('HLS player failed to load: ' + (e?.message || 'unavailable') + '.')
       return
     }
   }
@@ -550,8 +587,10 @@ function streamElement(fallback) {
       return hint('Start a video with an audio track before sharing.')
     }
     startLive(source, true)
-  } catch {
+  } catch (e) {
     if (fallback) return fallback()
-    hint('Live capture is unavailable for this video. Try a public link or Share tab.')
+    const msg = 'Live capture failed: ' + (e?.message || e?.name || 'blocked by browser') + '.'
+    hint(msg + ' Try a public link or Share tab.')
+    toast(msg)
   }
 }
