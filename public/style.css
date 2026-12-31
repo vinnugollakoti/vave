@@ -979,7 +979,22 @@ body.chat-keyboard #compose {
   padding: 0 6px;
 }
 #siteTools > div:first-child {
+  display: flex;
   flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+}
+#siteTools #share {
+  margin-left: 0;
+  gap: 5px;
+  padding: 0 10px;
+}
+#siteTools #share svg {
+  width: 18px;
+  height: 18px;
+}
+#siteTools #openSite {
+  margin-left: auto;
 }
 
 #androidBrowserLink {

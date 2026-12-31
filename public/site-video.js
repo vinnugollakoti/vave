@@ -41,11 +41,23 @@ function clearSite() {
   if (fileURL) URL.revokeObjectURL(fileURL)
   fileURL = null
   $('siteTools').hidden = true
+  placeShareButton()
   $('openSite').hidden = false
   $('openSite').removeAttribute('href')
   $('fileInput').value = ''
 }
 
+function placeShareButton() {
+  const share = $('share')
+  const tools = $('siteTools')
+  const toolsRow = tools.firstElementChild
+  if (!tools.hidden) {
+    if (share.parentElement !== toolsRow) $('findVideo').after(share)
+  } else {
+    const actions = document.querySelector('#player .actions')
+    if (share.parentElement !== actions) actions.insertBefore(share, $('label'))
+  }
+}
 function websiteTools(url) {
   sitePage = url
   $('siteTools').hidden = false
@@ -55,6 +67,7 @@ function websiteTools(url) {
   const crop = !!navigator.mediaDevices?.getDisplayMedia && !!window.CropTarget
   $('share').hidden = !crop
   $('share').disabled = !crop
+  placeShareButton()
   findVideo()
 }
 function usableSource(raw, base) {
