@@ -114,6 +114,17 @@ header {
   width: 34px;
   height: 34px;
 }
+.version {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #262039;
+  color: var(--accent);
+  border: 1px solid #ffffff14;
+  line-height: 1.4;
+}
 .round {
   background: #191820;
   border: 1px solid #ffffff12;

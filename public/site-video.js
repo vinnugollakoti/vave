@@ -47,6 +47,9 @@ function clearSite() {
   $('fileInput').value = ''
 }
 
+function canCropTab() {
+  return !!navigator.mediaDevices?.getDisplayMedia && !!window.CropTarget
+}
 function placeShareButton() {
   const share = $('share')
   const tools = $('siteTools')
@@ -64,9 +67,8 @@ function websiteTools(url) {
   $('findVideo').textContent = 'Find video'
   $('openSite').href = url
   $('sample').hidden = true
-  const crop = !!navigator.mediaDevices?.getDisplayMedia && !!window.CropTarget
-  $('share').hidden = !crop
-  $('share').disabled = !crop
+  $('share').hidden = false
+  $('share').disabled = !canCropTab()
   placeShareButton()
   findVideo()
 }
@@ -192,6 +194,9 @@ function offerSources(id, sources) {
   }
   pageSources = sources.filter((item) => links.has(item.url))
   $('findVideo').textContent = 'Videos (' + links.size + ')'
+  $('share').hidden = false
+  $('share').disabled = false
+  placeShareButton()
   hint('Choose a video to preview before sharing.')
   let index = 0
   for (const [url, format] of links) {
@@ -236,9 +241,10 @@ function recoverPage(reason, failedUrl = preview) {
   video.load()
   video.hidden = true
   $('play').hidden = true
-  const crop = !!navigator.mediaDevices?.getDisplayMedia && !!window.CropTarget
-  $('share').hidden = !crop
-  $('share').disabled = !crop
+  const crop = canCropTab()
+  $('share').hidden = false
+  $('share').disabled = !crop && !pageSources.length
+  placeShareButton()
   $('findVideo').disabled = false
   hint(
     reason +
@@ -335,7 +341,7 @@ async function findVideo() {
   if (sources.length) return offerSources(id, sources)
   $('findVideo').disabled = false
   hint(
-    $('share').hidden
+    !canCropTab()
       ? 'Tap Find video to check the public page and its embedded players.'
       : 'Play the video and share this tab with audio. If playback fails, tap Find video.',
   )
