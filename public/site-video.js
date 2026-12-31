@@ -41,6 +41,7 @@ function clearSite() {
   if (fileURL) URL.revokeObjectURL(fileURL)
   fileURL = null
   $('siteTools').hidden = true
+  $('openSite').hidden = false
   $('openSite').removeAttribute('href')
   $('fileInput').value = ''
 }
@@ -331,6 +332,10 @@ function showVideoOptions() {
       $('sourceList').replaceChildren()
       hint('Tap Videos to choose a source.')
     } else offerSources(id, pageSources)
+    return
+  }
+  if (apk) {
+    hint('Play the video in the page first so Vave can detect it.')
     return
   }
   modal(

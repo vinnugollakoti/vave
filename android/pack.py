@@ -138,6 +138,8 @@ def assemble():
         if key=='shell':
             call(Group,'addView','V',[View],[0,1])
         else:
+            literal(3,domain_pattern)
+            call('Lapp/vave/PageBrowser;','configure','V',[Activity,Web,Str],[10,r,3],0x71)
             new(6,Layout);const(7,-1);const(8,0)
             init(Layout,['I','I'],6,7,8)
             call(Group,'addView','V',[View,Layout],[0,2,6])
@@ -181,8 +183,12 @@ def assemble():
     const(2,1)
     call(Str,'charAt','C',['I'],[11,2]);result(4,False)
     field(5,'page')
-    for command in 'UJTHYBFNMIC':
+    for command in 'UJTHYBFNMICS':
         const(6,ord(command));jump(command,0x32+4*256+6*4096)
+    jump('end')
+    label('S')
+    field(6,'shell')
+    call('Lapp/vave/PageBrowser;','sendMedia','V',[Web],[6],0x71)
     jump('end')
     label('C')
     field(6,'shell')
@@ -213,18 +219,15 @@ def assemble():
     label('F')
     literal(6,'1')
     call(Str,'equals','Z',[Obj],[3,6]);result(7,False)
-    zero(7,'plain')
-    new(6,Filter);init(Filter,[],6);jump('setClient')
-    label('plain')
-    new(6,Client);init(Client,[],6)
-    label('setClient')
-    call(Web,'setWebViewClient','V',[Client],[5,6]);jump('end')
+    call('Lapp/vave/PageBrowser;','setFilter','V',[Web,'Z'],[5,7],0x71);jump('end')
     label('U')
+    call('Lapp/vave/PageBrowser;','clearMedia','V',[],[] ,0x71)
     call(Web,'loadUrl','V',[Str],[5,3]);jump('end')
     label('B')
     call(Web,'goBack','V',[],[5]);jump('end')
     label('Y')
     # Keep the official YouTube player independent of the browser filter.
+    call('Lapp/vave/PageBrowser;','clearMedia','V',[],[] ,0x71)
     new(6,Client);init(Client,[],6)
     call(Web,'setWebViewClient','V',[Client],[5,6])
     # Give YouTube the app package identity per the embedded player requirements.
