@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as joinPath } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { discover } from './media-discovery.js'
@@ -11,7 +14,8 @@ const browser = await chromium.launch({
 try {
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } })
   ctx.setDefaultTimeout(4500)
-  let segment
+  let segment, flv
+  const dash = new Map()
   try {
     segment = execFileSync(
       'ffmpeg',
@@ -21,6 +25,17 @@ try {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e
     console.log('Skipping HLS playback fixture because ffmpeg is unavailable')
+  }
+  if (segment) {
+    const folder = mkdtempSync(joinPath(tmpdir(), 'vave-dash-'))
+    const args = ['-loglevel', 'error', '-i', 'public/sample.mp4', '-c', 'copy', '-t', '6', '-f']
+    try {
+      execFileSync('ffmpeg', [...args, 'dash', joinPath(folder, 'manifest.mpd')])
+      for (const file of readdirSync(folder)) dash.set('/' + file, readFileSync(joinPath(folder, file)))
+      flv = execFileSync('ffmpeg', [...args, 'flv', 'pipe:1'], { maxBuffer: 4 * 1024 * 1024 })
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   }
   const sockets = []
   const lookups = []
@@ -67,6 +82,27 @@ try {
         headers['Access-Control-Allow-Origin'] = fixture
         url.pathname = '/sample.mp4'
       }
+      if (url.pathname === '/dash-unknown')
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: '<video data-lazy-src="/manifest"></video>',
+        })
+      if (url.pathname === '/dash-player')
+        return route.fulfill({
+          contentType: 'text/html',
+          headers,
+          body: '<video data-dash="/manifest"></video>',
+        })
+      if (url.pathname === '/manifest') url.pathname = '/manifest.mpd'
+      if (dash.has(url.pathname))
+        return route.fulfill({
+          contentType: url.pathname.endsWith('.mpd') ? 'application/dash+xml' : 'video/mp4',
+          headers,
+          body: dash.get(url.pathname),
+        })
+      if (url.pathname === '/clip.flv')
+        return route.fulfill({ contentType: 'video/x-flv', headers, body: flv })
       if (url.pathname === '/playlist')
         return route.fulfill({
           contentType: 'application/vnd.apple.mpegurl',
@@ -264,11 +300,9 @@ try {
   await a.getByText(/Play in/).waitFor()
   assert.equal(await a.evaluate(() => media.now), await b.evaluate(() => media.now))
   await chat(a, 'Ready for the movie', b)
-  await b.waitForFunction(
-    () => document.querySelector('#partyAction').textContent === 'Pause',
-    null,
-    { timeout: 7500 },
-  )
+  await b.waitForFunction(() => document.querySelector('#partyAction').textContent === 'Pause', null, {
+    timeout: 7500,
+  })
   await b.click('#partyAction')
   await a.waitForFunction(() => media && !media.playing && media.at >= 130)
   await b.reload()
@@ -323,7 +357,17 @@ try {
   await a.click('#share')
   assert.equal(await a.innerText('#confirm'), 'Stream live')
   await shot(a, 'website-share')
-  await a.click('#details button')
+  // Simulate a browser that exposes captureStream but returns no tracks.
+  await a.evaluate(() => {
+    captureElement.call = () => new MediaStream()
+  })
+  await a.click('#confirm')
+  await a.evaluate(() => {
+    delete captureElement.call
+  })
+  assert.equal(await a.innerText('#title'), 'Live capture unavailable')
+  assert.equal(rooms.get(code).media, null)
+  await a.click('#confirm')
   await b.waitForFunction(() => video.currentTime > 0.2)
   assert.equal(await b.evaluate(() => video.currentSrc), fixtureStream)
   await a.evaluate(() => {
@@ -368,6 +412,31 @@ try {
     await a.waitForSelector('#chrome')
     assert.ok(await a.evaluate(() => !hlsPlayer))
     console.log('PASS HLS with real media in two players')
+    await openPage(fixture + '/dash-player')
+    await a.click('#sourceList button')
+    await a.click('#share')
+    await a.click('#confirm')
+    await expectLive()
+    console.log('PASS DASH live audio and video negotiation')
+    for (const [path, format] of [
+      ['/dash-unknown', 'dash'],
+      ['/clip.ts', 'mpegts'],
+      ['/clip.flv', 'flv'],
+    ]) {
+      console.log('Testing', format)
+      await openPage(fixture + path)
+      if (format === 'dash') await a.click('#sourceList button')
+      await a.click('#share', { timeout: 9000 })
+      await a.click('#details button')
+      await b.waitForFunction(() => video.currentTime > 0.15 && video.videoWidth > 0, null, {
+        timeout: 9000,
+      })
+      assert.equal(rooms.get(code).media.format, format)
+      await b.click('#stop')
+      await a.waitForSelector('#chrome')
+      assert.ok(await a.evaluate(() => !extraPlayer))
+      console.log('PASS two-player', format)
+    }
   }
   // Substitute only the OS picker. The separate tab is represented by
   // a stream captured from a playing video with no shared media URL.
@@ -593,21 +662,21 @@ try {
   await mobile.click('#confirm')
   const attempted = await mobile.evaluate(() => nextNative())
   assert.equal(attempted.op, 'link')
-  await mobile.evaluate(({id})=> vaveNetflixStatus({id, error:'permission'}),attempted)
+  await mobile.evaluate(({ id }) => vaveNetflixStatus({ id, error: 'permission' }), attempted)
   assert.match(await mobile.innerText('#details'), /broad permission/)
   await mobile.click('#dismiss')
   assert.equal(await mobile.innerText('#partyLink'), 'Link player')
-  assert.equal(await mobile.evaluate(()=>nextNative().op),'unlink')
+  assert.equal(await mobile.evaluate(() => nextNative().op), 'unlink')
   await mobile.click('#partyLink')
   await mobile.click('#confirm')
-  const initial = await mobile.evaluate(()=>{
+  const initial = await mobile.evaluate(() => {
     const request = nextNative()
-    vaveNetflixStatus({id:request.id,key:''})
+    vaveNetflixStatus({ id: request.id, key: '' })
     return nextNative()
   })
-  assert.equal(initial.op,'apply')
-  assert.equal(initial.playing,false)
-  assert.equal(initial.at,0)
+  assert.equal(initial.op, 'apply')
+  assert.equal(initial.playing, false)
+  assert.equal(initial.at, 0)
   await mobile.click('#partyAction')
   await web.click('#partyAction')
   await mobile.getByText(/Play in/).waitFor()
@@ -616,35 +685,35 @@ try {
     {},
     { timeout: 7500 },
   )
-  const started = await mobile.evaluate(()=>nextNative())
-  assert.equal(started.playing,true)
-  await mobile.evaluate(s => vaveNetflixStatus(s),started)
-  await mobile.getByText('In sync',{exact:true}).waitFor()
+  const started = await mobile.evaluate(() => nextNative())
+  assert.equal(started.playing, true)
+  await mobile.evaluate((s) => vaveNetflixStatus(s), started)
+  await mobile.getByText('In sync', { exact: true }).waitFor()
   await mobile.click('#partyDock')
-  assert.equal(await mobile.isVisible('#pipSpace'),true)
-  assert.equal(await mobile.isVisible('#partyAction'),true)
-  await shot(mobile,'netflix-pip')
+  assert.equal(await mobile.isVisible('#pipSpace'), true)
+  assert.equal(await mobile.isVisible('#partyAction'), true)
+  await shot(mobile, 'netflix-pip')
   await mobile.click('#partyDock')
   await web.click('#partyForward')
-  await mobile.waitForFunction(()=>media.at>=10)
-  const jumped = await mobile.evaluate(()=>nextNative())
-  assert.ok(jumped.at>=10)
-  await mobile.evaluate(s=>{
+  await mobile.waitForFunction(() => media.at >= 10)
+  const jumped = await mobile.evaluate(() => nextNative())
+  assert.ok(jumped.at >= 10)
+  await mobile.evaluate((s) => {
     vaveNetflixStatus(s)
-    vaveNetflixStatus({...s, playing:false,at:11.25})
-  },jumped)
-  await web.waitForFunction(()=>!media.playing && media.at===11.25)
+    vaveNetflixStatus({ ...s, playing: false, at: 11.25 })
+  }, jumped)
+  await web.waitForFunction(() => !media.playing && media.at === 11.25)
   await web.click('#partyAction')
-  await mobile.waitForFunction(()=>media.playing)
-  const resume = await mobile.evaluate(()=>nextNative())
-  assert.equal(resume.playing,true)
-  await mobile.evaluate(s=>vaveNetflixStatus(s),resume)
+  await mobile.waitForFunction(() => media.playing)
+  const resume = await mobile.evaluate(() => nextNative())
+  assert.equal(resume.playing, true)
+  await mobile.evaluate((s) => vaveNetflixStatus(s), resume)
   await mobile.click('#partySync')
-  await web.waitForFunction(key=>partyPosition().key!==key,resume.key)
-  await mobile.evaluate(s=>vaveNetflixStatus({...s, playing:false}),resume)
-  assert.equal(await web.evaluate(()=>media.playing),true)
+  await web.waitForFunction((key) => partyPosition().key !== key, resume.key)
+  await mobile.evaluate((s) => vaveNetflixStatus({ ...s, playing: false }), resume)
+  assert.equal(await web.evaluate(() => media.playing), true)
   await mobile.click('#partyLink')
-  assert.equal(await mobile.evaluate(()=>nextNative().op),'unlink')
+  assert.equal(await mobile.evaluate(() => nextNative().op), 'unlink')
   await mobile.evaluate(() => {
     lastPong = 0
     document.dispatchEvent(new Event('visibilitychange'))
@@ -655,8 +724,10 @@ try {
   await chat(mobile, 'Back from Netflix', web)
   await mobile.click('#endNetflix')
   await web.waitForSelector('#chrome')
-  console.log('PASS PWA to Android shell, manual fallback, simulated player sync in both directions, PiP layout and chat')
-  await mobile.evaluate(()=>vaveNetflixShare('https://www.netflix.com/watch/13579?secret=ignore'))
+  console.log(
+    'PASS PWA to Android shell, manual fallback, simulated player sync in both directions, PiP layout and chat',
+  )
+  await mobile.evaluate(() => vaveNetflixShare('https://www.netflix.com/watch/13579?secret=ignore'))
   assert.equal(await mobile.inputValue('#netflixAddress'), 'https://www.netflix.com/watch/13579')
   assert.ok(await web.isVisible('#chrome'))
   await mobile.click('#dismiss')

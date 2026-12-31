@@ -103,3 +103,35 @@ test('reads declarative sources from dynamic players without running their scrip
     { url: 'https://video.example.test/backup.webm', hls: false },
   ])
 })
+
+test('extensionless video manifests and streams preserve the player selection', async () => {
+  for (const [type, props] of [
+    ['application/dash+xml; charset=UTF-8', { format: 'dash' }],
+    ['video/mp2t', { format: 'mpegts' }],
+    ['video/x-flv', { format: 'flv' }],
+    ['application/vnd.apple.mpegurl', { hls: true }],
+    ['audio/mpegurl', { hls: true }],
+  ]) {
+    assert.deepEqual(await discover(page, { dns, request: async () => response(type) }), [
+      { url: page, hls: false, ...props },
+    ])
+  }
+})
+test('discovers lazy video and player data without running site code', () => {
+  const html = `<video data-lazy-src="/one.webm"></video>
+    <div data-setup='{"sources":[{"src":"/two","type":"application/dash+xml"}]}'></div>
+    <div data-sources='[{"file":"/three.flv"}]'></div>
+    <div data-hls="/four" data-dash="/five" data-video-src="javascript:alert(0)"></div>
+    <script type="application/json">{"dashUrl":"/six"}</script>`
+  assert.deepEqual(
+    publishedVideos(html, page).map((s) => [new URL(s.url).pathname, s.format || s.hls]),
+    [
+      ['/one.webm', false],
+      ['/two', 'dash'],
+      ['/three.flv', false],
+      ['/four', true],
+      ['/five', 'dash'],
+      ['/six', 'dash'],
+    ],
+  )
+})

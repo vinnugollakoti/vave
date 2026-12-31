@@ -73,8 +73,17 @@ function updateNetflix(room, me, m, now) {
   } else if (m.action === 'control') {
     // Both viewers must have agreed to start. A report from a delayed
     // player must never undo a newer room command or cancel the countdown.
-    if (!connected || !media.started || now < media.now || m.revision !== media.revision ||
-        typeof m.playing !== 'boolean' || !Number.isFinite(m.at) || m.at < 0 || m.at >= 86400) return
+    if (
+      !connected ||
+      !media.started ||
+      now < media.now ||
+      m.revision !== media.revision ||
+      typeof m.playing !== 'boolean' ||
+      !Number.isFinite(m.at) ||
+      m.at < 0 ||
+      m.at >= 86400
+    )
+      return
     media.now = now
     media.at = m.at
     media.playing = m.playing
@@ -232,6 +241,9 @@ export function connect(ws, resolveVideos = discover) {
       room.media = {
         mode: m.mode,
         url: m.mode === 'url' ? m.url : null,
+        ...(m.mode === 'url' && m.url !== '/sample.mp4' && ['dash', 'mpegts', 'flv'].includes(m.format)
+          ? { format: m.format }
+          : {}),
         ...(m.mode === 'url' && m.hls === true && m.url !== '/sample.mp4' ? { hls: true } : {}),
         owner: me.id,
         session: token(),
@@ -292,15 +304,17 @@ const mime = {
   webmanifest: 'application/manifest+json',
   mp4: 'video/mp4',
 }
+const players = new Map([
+  ['/hls.js', './node_modules/hls.js/dist/hls.min.js'],
+  ['/dash.js', './node_modules/dashjs/dist/modern/umd/dash.mediaplayer.min.js'],
+  ['/mpegts.js', './node_modules/mpegts.js/dist/mpegts.js'],
+])
 export function serve(req, res) {
   let path = req.url.split('?')[0]
   if (path === '/') path = '/index.html'
   const ext = path.split('.').pop()
   if (!/^\/[\w-]+\.\w+$/.test(path) || !Object.hasOwn(mime, ext)) return res.writeHead(404).end()
-  const file = new URL(
-    path === '/hls.js' ? './node_modules/hls.js/dist/hls.min.js' : './public' + path,
-    import.meta.url,
-  )
+  const file = new URL(players.get(path) || './public' + path, import.meta.url)
   let size
   try {
     size = statSync(file).size

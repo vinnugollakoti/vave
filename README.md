@@ -32,11 +32,11 @@ git status --short --branch
 Check that you’re on `main` and only the intended changes are staged.
 
 ```bash
-git add -- README.md setup-aws.sh deploy.sh server.js public android netflix-helper netflix.test.js netflix-smoke.js rooms.test.js smoke.js check-live.js
+git add -- README.md deploy.sh server.js public media-discovery.js media-discovery.test.js package.json package-lock.json smoke.js check-live.js setup-aws.sh
 ```
 
 ```bash
-git commit -m "Add Ubuntu first install and Netflix watch controls"
+git commit -m "Expand PWA video playback and website discovery"
 ```
 
 ```bash
@@ -69,13 +69,15 @@ cd ~/vave
 bash setup-aws.sh
 ```
 
-If you already cloned the repository, skip the clone, enter the folder and pull the latest main branch before running setup. Answer Certbot’s prompts. Setup checks the Elastic IP, installs Docker, Nginx and Certbot, requests a new certificate and starts the backend and PWA together. Keep port 80 open for renewals. The Certbot snap schedules renewal and the installed hook reloads Nginx. [Let’s Encrypt IP certificate guide](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
+If you already cloned the repository, skip the clone, enter the folder and pull the latest main branch before running setup. Answer Certbot’s prompts. Setup checks the Elastic IP, installs Docker, Nginx and Certbot, requests a new certificate and starts the backend and PWA together. Keep port 80 open for renewals. New installs use an isolated Python environment and a systemd timer that checks renewal twice daily. Existing Certbot snaps keep their scheduler. The renewal hook reloads Nginx. If an older installation stopped during a core24 download, update this repository and rerun setup on the same machine. [Let’s Encrypt IP certificate guide](https://letsencrypt.org/2026/03/11/shorter-certs-certbot)
 
 **Check renewal on Ubuntu.**
 
 ```bash
-sudo /snap/bin/certbot renew --dry-run
+sudo /opt/vave-certbot/bin/certbot renew --dry-run
 ```
+
+If you already had the Certbot snap, substitute `/snap/bin/certbot` in the renewal check.
 
 Open [Vave](https://13.234.144.150/) from your phone. Test joining a room and exchanging messages. Run the optional Mac check below for WebSocket and API verification. You can skip step 2B today.
 
@@ -219,6 +221,12 @@ Deploy the backend and web files together using [the AWS guide](#deploy-the-back
 5. On devices without tab capture, try **Local file** for a saved video you have permission to share. This requires browser support for capturing a playing video element with audio. The file name and file address stay on your device.
 
 **Why the thumbnail can work while playback fails** — a poster is a separate image. The site can prevent framing, restrict the stream to its own player or require a signed-in session. Vave can read published video tags, metadata and common JSON player settings. The public lookup reads up to 512 KiB from each requested HTTPS page, follows up to three validated redirects and returns at most six sources. It sends no login cookies, runs no page scripts and does not proxy media. Private network destinations and nonstandard ports are excluded from server lookups.
+
+**Website playback update**. Publish the changes in step 1, then run step 2B on the existing EC2 instance. The new players come from the Vave server, so deploy the PWA and backend together. Close all Vave windows and reopen after updating.
+
+- The PWA loads DASH (.mpd) using dash.js and MPEG transport streams (.ts, .m2ts, .mts) and FLV using mpegts.js. The player is loaded only when needed. Video and audio codecs must be supported by the browser. The PWA also tries native playback for formats including MP4, WebM, MOV, MKV, AVI and 3GP.
+- Vave detects media types in response headers, lazy-loaded video tags and common JSON player settings. If a source fails, tap **Videos** to try another. If a web player requires its original tab, use **Open site** and **Share tab** with audio in a supported desktop browser. On a mobile browser without tab capture, try a direct public link or a supported local file.
+- For a viewer on the existing Android APK, prefer **Stream live** when available for the new formats. **Share link** requires a compatible player on both devices. If live capture fails, Vave asks before sharing the address.
 
 The PWA uses native HLS playback when available and loads [hls.js](https://github.com/video-dev/hls.js) from the Vave server otherwise. Browser access to the playlist and its media segments is required. A site may permit direct playback while denying live capture. Protected media, expired URLs, sites with no accessible stream and browsers without a suitable sharing API can still prevent sharing. No Android installation is needed for the supported PWA paths.
 

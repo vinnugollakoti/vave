@@ -4,7 +4,7 @@ import { lookup } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
 import { get } from 'node:https'
 import sax from 'sax'
-import { readVideoData } from './public/video-data.js'
+import { readVideoData, mediaInfo } from './public/video-data.js'
 
 const reserved = new BlockList()
 for (const subnet of [
@@ -57,21 +57,26 @@ export function publishedVideos(html, page) {
   const sources = new Map()
   const add = (value, type = '') => {
     const url = publicURL(value, base)
-    if (url && sources.size < 6)
-      sources.set(url.href, {
-        url: url.href,
-        hls: (typeof type === 'string' && /mpegurl/i.test(type)) || !!sources.get(url.href)?.hls,
-      })
+    if (url && (sources.size < 6 || sources.has(url.href))) {
+      const item = mediaInfo(url.href, type)
+      if (!sources.has(url.href) || item.format || item.hls) sources.set(url.href, item)
+    }
   }
   const parser = sax.parser(false, { lowercase: true })
   parser.onopentag = ({ name, attributes: a }) => {
     if (parser.tags.length > 1024) throw Error('Too many nested tags')
     if (name === 'base') base = publicURL(a.href, page)?.href || base
+    if (a['data-setup']) readVideoData(a['data-setup'], add)
+    if (a['data-sources']) readVideoData('{"sources":' + a['data-sources'] + '}', add)
+    add(a['data-hls'], 'hls')
+    add(a['data-dash'], 'dash')
+    add(a['data-video-src'] || a['data-video-url'])
     if (name === 'video') {
       inVideo = true
-      add(a.src || a['data-src'], a.type)
+      add(a.src || a['data-src'] || a['data-lazy-src'], a.type)
     }
-    if (inVideo && name === 'source' && !/^audio\//i.test(a.type || '')) add(a.src || a['data-src'], a.type)
+    if (inVideo && name === 'source' && (!/^audio\//i.test(a.type || '') || /mpegurl/i.test(a.type)))
+      add(a.src || a['data-src'] || a['data-lazy-src'], a.type)
     if (
       name === 'meta' &&
       /^(og:video(:url|:secure_url)?|twitter:player:stream|contenturl)$/i.test(
@@ -106,7 +111,7 @@ function fetchHeaders(url, address, signal) {
         signal,
         lookup: (_name, _opts, done) => done(null, address, 4),
         headers: {
-          Accept: 'text/html, video/*, application/vnd.apple.mpegurl',
+          Accept: 'text/html, video/*, application/vnd.apple.mpegurl, application/dash+xml',
           'Accept-Encoding': 'identity',
         },
       },
@@ -132,11 +137,8 @@ export async function discover(raw, { dns = lookup, request = fetchHeaders } = {
       }
       if (res.statusCode !== 200 && res.statusCode !== 206) return []
       const mime = (res.headers['content-type'] || '').split(';')[0].toLowerCase().trim()
-      if (
-        /^video\//.test(mime) ||
-        ['application/vnd.apple.mpegurl', 'application/x-mpegurl'].includes(mime)
-      )
-        return [{ url: url.href, hls: mime.includes('mpegurl') }]
+      const item = mediaInfo(url.href, mime)
+      if (/^video\//.test(mime) || item.hls || item.format) return [item]
       if (mime !== 'text/html' && mime !== 'application/xhtml+xml') return []
       let left = 512 * 1024
       const parts = []

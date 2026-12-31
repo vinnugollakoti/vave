@@ -214,7 +214,7 @@ function followYoutube(at, playing) {
   else youtube.frame.contentWindow.vaveYT?.apply(at, playing)
 }
 setInterval(() => {
-  if (!apk && youtube?.frame) {
+  if (youtube?.frame && !apk) {
     try {
       readYoutube(youtube.frame.contentWindow.vaveYT?.read())
     } catch {}
