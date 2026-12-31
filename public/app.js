@@ -77,7 +77,7 @@ function settings() {
 }
 $('helpBtn').onclick = () =>
   modal(
-    'How it works',
+    'How it works · v2.0',
     '1. Create a room and send your six-character code to one friend.\n\n2. Tap Chrome. ' +
       (apk
         ? 'Browse right inside Vave. Play any video and tap Share video, or pick a detected stream from Videos.'
@@ -986,7 +986,11 @@ function nativeOpen(url) {
   lastCheck = 0
   lastMediaCheck = Date.now()
   $('openSite').hidden = true
-  $('siteTools').hidden = true
+  $('siteTools').hidden = false
+  $('siteHome').hidden = false
+  $('findVideo').textContent = 'Find video'
+  $('share').hidden = false
+  $('share').disabled = true
   placeShareButton()
   nativeResize()
   commands.push(browserFilterCommand(url), 'U' + url)
@@ -1004,16 +1008,16 @@ function refreshNativeSources() {
   const merged = [...seen.entries()].map(([url, format]) => ({ url, format }))
   if (merged.length === pageSources.length && merged.every((m, i) => m.url === pageSources[i]?.url)) return
   pageSources = merged
+  $('siteTools').hidden = false
+  $('openSite').hidden = true
+  $('siteHome').hidden = false
+  $('share').hidden = false
+  placeShareButton()
   if (!merged.length) {
-    $('siteTools').hidden = true
-    placeShareButton()
+    $('findVideo').textContent = 'Find video'
     $('sourceList').replaceChildren()
     return
   }
-  $('siteTools').hidden = false
-  placeShareButton()
-  $('openSite').hidden = true
-  $('siteHome').hidden = false
   $('findVideo').textContent = 'Videos (' + merged.length + ')'
 }
 window.vaveNativeMedia = (items) => {
@@ -1360,11 +1364,12 @@ window.hostReply = (value) => {
       return
     }
     const blocked = value.protected && !youtubeVideo(value.url)
+    $('share').hidden = false
     $('share').disabled = !value.playing || blocked
+    placeShareButton()
     if (blocked) hint('This player uses protected media and cannot be shared.')
     else if (!value.playing && currentPage.playerFrame && !isNetflixSite(currentPage.playerFrame)) {
       $('openPlayer').hidden = false
-      $('share').hidden = true
       hint(
         'Open the player from ' +
           new URL(currentPage.playerFrame).hostname +

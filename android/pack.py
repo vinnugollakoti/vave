@@ -32,7 +32,7 @@ def manifest_root(tag):
         tag('meta-data',{'name':'android.service.notification.disabled_filter_types','value':'conversations|alerting|ongoing|silent'}))
     app=tag('application',{'label':'Vave','icon':(1,ICON),'roundIcon':(1,ICON),'theme':(1,THEME),'allowBackup':(18,0),
         'hardwareAccelerated':(18,0xffffffff),'usesCleartextTraffic':(18,0)},activity+service)
-    root=tag('manifest',{'package':'app.vave','versionCode':(16,12),'versionName':'0.12'},
+    root=tag('manifest',{'package':'app.vave','versionCode':(16,20),'versionName':'2.0'},
         tag('uses-sdk',{'minSdkVersion':(16,26),'targetSdkVersion':(16,36)})+
         tag('uses-permission',{'name':'android.permission.INTERNET'})+
         tag('uses-permission',{'name':'android.permission.ACCESS_NETWORK_STATE'})+app)
